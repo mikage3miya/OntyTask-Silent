@@ -28,7 +28,9 @@
 #endif
 
 #define WM_APP_TRAY (WM_APP + 1)
-#define WM_APP_UPDATE (WM_APP + 2)
+#include <cmath>
+#include <cerrno>
+#define WM_APP_RECORD_LIMIT (WM_APP + 8)
 #define WM_APP_PLAYDONE (WM_APP + 3)
 #define WM_APP_QUIT (WM_APP + 7)
 #define WM_IN_OK (WM_APP + 20)
@@ -182,7 +184,7 @@ static int g_trayState = 0;
 static NOTIFYICONDATAW g_nid = {};
 static HICON g_trayIcon = nullptr;
 static UINT g_msgTaskbar = 0;
-static bool g_closeAfterPlay = false;
+
 static bool g_clickPrev = false;
 static int g_recCountdown = 0;
 static int g_playCountdown = 0;
@@ -241,14 +243,6 @@ static RECT ClickCellRect(int i) {
   return r;
 }
 
-static RECT UpdateBtnRect() {
-  RECT r = {0, 0, 0, 0};
-  if (StatusH() <= 0)
-    return r;
-  int sy = StatusY();
-  r = {WIN_W - 23, sy + 1, WIN_W - 1, sy + STATUS_H - 1};
-  return r;
-}
 static RECT ReSaveBtnRect() {
   RECT r = {0, 0, 0, 0};
   if (StatusH() <= 0)
@@ -782,19 +776,6 @@ static void Paint() {
     g.DrawString(APP_VERSION, -1, &f8,
                  Gdiplus::RectF(150, (REAL)(sy + 1), 72, (REAL)STATUS_H),
                  &SfR(), &dim);
-    RECT ub = UpdateBtnRect();
-    if (g_hoverT == 5) {
-      g.SetSmoothingMode(Gdiplus::SmoothingModeNone);
-      Gdiplus::SolidBrush hb(acry ? Gdiplus::Color(70, 60, 60, 60)
-                                  : GdiCol(ThHover()));
-      g.FillRectangle(&hb, (REAL)ub.left, (REAL)ub.top,
-                      (REAL)(ub.right - ub.left), (REAL)(ub.bottom - ub.top));
-      g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-      g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-    }
-    DrawGlyph(mem, g, (REAL)(ub.left + ub.right) / 2.0f,
-              (REAL)(ub.top + ub.bottom) / 2.0f, 9, (wchar_t)0xE777,
-              Update_Found() ? RecRed() : ThText());
   }
   GfxChrome(g, mem, lw, L(L_APPNAME), g_hoverT, CHB_MIN | CHB_PIN);
   BitBlt(hdc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
@@ -809,7 +790,6 @@ enum {
   TIP_MIN = 211,
   TIP_CLOSE = 212,
   TIP_ICON = 213,
-  TIP_UPDATE = 214,
   TIP_RESAVE = 215,
   TIP_ROW0 = 220,
   TIP_CELL0 = 230
@@ -876,16 +856,6 @@ static std::wstring TipFor(UINT id) {
     return L(g_cfg.trayEnable ? L_HIDE : L_EXIT);
   case TIP_ICON:
     return std::wstring(L(L_APPNAME)) + L" \u2014 " + L(L_ABOUT);
-  case TIP_UPDATE:
-    if (Update_State() == UR_FOUND)
-      return L(L_UPDATE_AVAIL);
-    if (Update_State() == UR_CHECKING)
-      return std::wstring(L(L_UPDATE)) + L" \u2026";
-    if (Update_State() == UR_LATEST)
-      return L(L_ST_UPTODATE);
-    if (Update_State() == UR_FAIL)
-      return L(L_ST_UPDATEFAIL);
-    return L(L_UPDATE);
   case TIP_RESAVE:
     if (g_events.empty())
       return L(L_ST_NOTHING);
@@ -1269,7 +1239,9 @@ static bool PasteMacroFromClipboard() {
     CloseClipboard();
     return false;
   }
-  std::string jsonStr = json::ToUtf8(wstr);
+  size_t limit = GlobalSize(hg) / sizeof(wchar_t);
+  const wchar_t *end = wmemchr(wstr, L'\0', (std::min)(limit, size_t{32u * 1024 * 1024}));
+  std::string jsonStr = end ? json::ToUtf8(std::wstring(wstr, end)) : std::string{};
   GlobalUnlock(hg);
   CloseClipboard();
   if (!Engine_FromJson(jsonStr))
@@ -1280,249 +1252,58 @@ static bool PasteMacroFromClipboard() {
   return true;
 }
 
-static bool CreateDesktopShortcut(const std::wstring &macroPath) {
-  if (macroPath.empty())
-    return false;
-  CoInitialize(nullptr);
-  IShellLinkW *psl = nullptr;
-  HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
-                                IID_IShellLinkW, (void **)&psl);
-  if (SUCCEEDED(hr)) {
-    wchar_t exePath[MAX_PATH];
-    GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-    psl->SetPath(exePath);
-    std::wstring args = L"\"" + macroPath + L"\"";
-    psl->SetArguments(args.c_str());
-    wchar_t dir[MAX_PATH];
-    lstrcpynW(dir, exePath, MAX_PATH);
-    wchar_t *lastBs = wcsrchr(dir, L'\\');
-    if (lastBs)
-      *lastBs = 0;
-    psl->SetWorkingDirectory(dir);
-    psl->SetIconLocation(exePath, 0);
+enum class ShortcutResult { Saved, Cancelled, Failed };
 
-    IPersistFile *ppf = nullptr;
-    hr = psl->QueryInterface(IID_IPersistFile, (void **)&ppf);
-    if (SUCCEEDED(hr)) {
-      wchar_t desktop[MAX_PATH];
-      SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktop);
-      std::wstring baseName = FileNameOnly(macroPath);
-      size_t dot = baseName.find_last_of(L'.');
-      if (dot != std::wstring::npos)
-        baseName = baseName.substr(0, dot);
-      std::wstring lnkPath =
-          std::wstring(desktop) + L"\\" + baseName + L" (OntyTask).lnk";
-      hr = ppf->Save(lnkPath.c_str(), TRUE);
-      ppf->Release();
+static ShortcutResult CreatePlaybackShortcut(const std::wstring &macroPath) {
+  wchar_t executable[MAX_PATH]{};
+  DWORD length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
+  if (!length || length >= MAX_PATH || macroPath.empty())
+    return ShortcutResult::Failed;
+  std::wstring folder(executable, length);
+  folder.resize(folder.find_last_of(L'\\'));
+  std::wstring name = FileNameOnly(macroPath);
+  size_t dot = name.find_last_of(L'.');
+  if (dot != std::wstring::npos)
+    name.resize(dot);
+  name += L" (OntyTask).lnk";
+
+  wchar_t path[MAX_PATH]{};
+  lstrcpynW(path, name.c_str(), MAX_PATH);
+  OPENFILENAMEW dialog{};
+  dialog.lStructSize = sizeof(dialog);
+  dialog.hwndOwner = g_hwnd;
+  dialog.lpstrFilter = L"Windows Shortcut (*.lnk)\0*.lnk\0\0";
+  dialog.lpstrFile = path;
+  dialog.nMaxFile = MAX_PATH;
+  dialog.lpstrDefExt = L"lnk";
+  dialog.lpstrTitle = L(L_CREATE_SHORTCUT);
+  dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+  if (!GetSaveFileNameW(&dialog))
+    return CommDlgExtendedError() == 0 ? ShortcutResult::Cancelled : ShortcutResult::Failed;
+
+  HRESULT initialized = CoInitialize(nullptr);
+  if (FAILED(initialized) && initialized != RPC_E_CHANGED_MODE)
+    return ShortcutResult::Failed;
+  IShellLinkW *link = nullptr;
+  HRESULT result = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                    IID_IShellLinkW, reinterpret_cast<void **>(&link));
+  if (SUCCEEDED(result)) {
+    std::wstring args = L"\"" + macroPath + L"\" --play";
+    result = link->SetPath(executable);
+    if (SUCCEEDED(result)) result = link->SetArguments(args.c_str());
+    if (SUCCEEDED(result)) result = link->SetWorkingDirectory(folder.c_str());
+    if (SUCCEEDED(result)) result = link->SetIconLocation(executable, 0);
+    IPersistFile *file = nullptr;
+    if (SUCCEEDED(result))
+      result = link->QueryInterface(IID_IPersistFile, reinterpret_cast<void **>(&file));
+    if (SUCCEEDED(result)) {
+      result = file->Save(path, TRUE);
+      file->Release();
     }
-    psl->Release();
+    link->Release();
   }
-  CoUninitialize();
-  return SUCCEEDED(hr);
-}
-
-static const wchar_t UNINSTALL_KEY[] =
-    L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\OntyTask";
-
-static bool GetInstalledPaths(std::wstring &dirOut, std::wstring &exeOut) {
-  wchar_t localApp[MAX_PATH];
-  if (FAILED(
-          SHGetFolderPathW(nullptr, CSIDL_LOCALAPPDATA, nullptr, 0, localApp)))
-    return false;
-  dirOut = std::wstring(localApp) + L"\\OntyTask";
-  exeOut = dirOut + L"\\OntyTask.exe";
-  return true;
-}
-
-static bool IsAppInstalled() {
-  std::wstring dir, exe;
-  if (!GetInstalledPaths(dir, exe))
-    return false;
-  DWORD attr = GetFileAttributesW(exe.c_str());
-  return (attr != INVALID_FILE_ATTRIBUTES &&
-          !(attr & FILE_ATTRIBUTE_DIRECTORY));
-}
-
-static bool InstallToLocalApp() {
-  std::wstring targetDir, targetExe;
-  if (!GetInstalledPaths(targetDir, targetExe))
-    return false;
-
-  CreateDirectoryW(targetDir.c_str(), nullptr);
-
-  wchar_t curExe[MAX_PATH];
-  GetModuleFileNameW(nullptr, curExe, MAX_PATH);
-
-  if (_wcsicmp(curExe, targetExe.c_str()) != 0) {
-    if (!CopyFileW(curExe, targetExe.c_str(), FALSE))
-      return false;
-  }
-
-  RegisterFileAssociation(true);
-
-  CoInitialize(nullptr);
-
-  wchar_t programs[MAX_PATH];
-  if (SUCCEEDED(
-          SHGetFolderPathW(nullptr, CSIDL_PROGRAMS, nullptr, 0, programs))) {
-    IShellLinkW *psl1 = nullptr;
-    if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr,
-                                   CLSCTX_INPROC_SERVER, IID_IShellLinkW,
-                                   (void **)&psl1))) {
-      psl1->SetPath(targetExe.c_str());
-      psl1->SetWorkingDirectory(targetDir.c_str());
-      psl1->SetIconLocation(targetExe.c_str(), 0);
-      IPersistFile *ppf1 = nullptr;
-      if (SUCCEEDED(psl1->QueryInterface(IID_IPersistFile, (void **)&ppf1))) {
-        std::wstring startLnk = std::wstring(programs) + L"\\OntyTask.lnk";
-        ppf1->Save(startLnk.c_str(), TRUE);
-        ppf1->Release();
-      }
-      psl1->Release();
-    }
-  }
-
-  wchar_t desktop[MAX_PATH];
-  if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0,
-                                 desktop))) {
-    IShellLinkW *psl2 = nullptr;
-    if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr,
-                                   CLSCTX_INPROC_SERVER, IID_IShellLinkW,
-                                   (void **)&psl2))) {
-      psl2->SetPath(targetExe.c_str());
-      psl2->SetWorkingDirectory(targetDir.c_str());
-      psl2->SetIconLocation(targetExe.c_str(), 0);
-      IPersistFile *ppf2 = nullptr;
-      if (SUCCEEDED(psl2->QueryInterface(IID_IPersistFile, (void **)&ppf2))) {
-        std::wstring deskLnk = std::wstring(desktop) + L"\\OntyTask.lnk";
-        ppf2->Save(deskLnk.c_str(), TRUE);
-        ppf2->Release();
-      }
-      psl2->Release();
-    }
-  }
-
-  CoUninitialize();
-
-  HKEY kUninst = nullptr;
-  if (RegCreateKeyExW(HKEY_CURRENT_USER, UNINSTALL_KEY, 0, nullptr, 0,
-                      KEY_WRITE, nullptr, &kUninst, nullptr) == ERROR_SUCCESS) {
-    const wchar_t name[] = L"OntyTask";
-    const wchar_t publisher[] = L"Agzes";
-    const wchar_t url[] = L"https://github.com/Agzes/OntyTask";
-    std::wstring uninstCmd = L"\"" + targetExe + L"\" --uninstall";
-    std::wstring quietUninstCmd = L"\"" + targetExe + L"\" --uninstall";
-    std::wstring icon = L"\"" + targetExe + L"\",0";
-
-    RegSetValueExW(kUninst, L"DisplayName", 0, REG_SZ, (const BYTE *)name,
-                   (DWORD)((wcslen(name) + 1) * sizeof(wchar_t)));
-    RegSetValueExW(kUninst, L"DisplayVersion", 0, REG_SZ,
-                   (const BYTE *)APP_VERSION_RAW,
-                   (DWORD)((wcslen(APP_VERSION_RAW) + 1) * sizeof(wchar_t)));
-    RegSetValueExW(kUninst, L"Publisher", 0, REG_SZ, (const BYTE *)publisher,
-                   (DWORD)((wcslen(publisher) + 1) * sizeof(wchar_t)));
-    RegSetValueExW(kUninst, L"DisplayIcon", 0, REG_SZ,
-                   (const BYTE *)icon.c_str(),
-                   (DWORD)((icon.size() + 1) * sizeof(wchar_t)));
-    RegSetValueExW(kUninst, L"UninstallString", 0, REG_SZ,
-                   (const BYTE *)uninstCmd.c_str(),
-                   (DWORD)((uninstCmd.size() + 1) * sizeof(wchar_t)));
-    RegSetValueExW(kUninst, L"QuietUninstallString", 0, REG_SZ,
-                   (const BYTE *)quietUninstCmd.c_str(),
-                   (DWORD)((quietUninstCmd.size() + 1) * sizeof(wchar_t)));
-    RegSetValueExW(kUninst, L"InstallLocation", 0, REG_SZ,
-                   (const BYTE *)targetDir.c_str(),
-                   (DWORD)((targetDir.size() + 1) * sizeof(wchar_t)));
-    RegSetValueExW(kUninst, L"URLInfoAbout", 0, REG_SZ, (const BYTE *)url,
-                   (DWORD)((wcslen(url) + 1) * sizeof(wchar_t)));
-    RegSetValueExW(kUninst, L"HelpLink", 0, REG_SZ, (const BYTE *)url,
-                   (DWORD)((wcslen(url) + 1) * sizeof(wchar_t)));
-    DWORD noModify = 1;
-    RegSetValueExW(kUninst, L"NoModify", 0, REG_DWORD, (const BYTE *)&noModify,
-                   sizeof(DWORD));
-    DWORD noRepair = 1;
-    RegSetValueExW(kUninst, L"NoRepair", 0, REG_DWORD, (const BYTE *)&noRepair,
-                   sizeof(DWORD));
-    RegCloseKey(kUninst);
-  }
-
-  return true;
-}
-
-static bool UninstallFromLocalApp() {
-  RegisterFileAssociation(false);
-
-  wchar_t programs[MAX_PATH];
-  if (SUCCEEDED(
-          SHGetFolderPathW(nullptr, CSIDL_PROGRAMS, nullptr, 0, programs))) {
-    std::wstring startLnk = std::wstring(programs) + L"\\OntyTask.lnk";
-    DeleteFileW(startLnk.c_str());
-  }
-
-  wchar_t desktop[MAX_PATH];
-  if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0,
-                                 desktop))) {
-    std::wstring deskLnk = std::wstring(desktop) + L"\\OntyTask.lnk";
-    DeleteFileW(deskLnk.c_str());
-  }
-
-  RegDeleteTreeW(HKEY_CURRENT_USER, UNINSTALL_KEY);
-
-  std::wstring targetDir, targetExe;
-  if (GetInstalledPaths(targetDir, targetExe)) {
-    std::wstring targetIni = targetDir + L"\\OntyTask.ini";
-    DeleteFileW(targetIni.c_str());
-
-    wchar_t curExe[MAX_PATH];
-    GetModuleFileNameW(nullptr, curExe, MAX_PATH);
-
-    if (_wcsicmp(curExe, targetExe.c_str()) == 0) {
-      wchar_t tempPath[MAX_PATH];
-      if (GetTempPathW(MAX_PATH, tempPath)) {
-        std::wstring batPath = std::wstring(tempPath) + L"ontytask_uninst.bat";
-        FILE *f = nullptr;
-        if (_wfopen_s(&f, batPath.c_str(), L"w") == 0 && f) {
-          fwprintf(f,
-                   L"@echo off\n"
-                   L":repeat\n"
-                   L"timeout /t 1 /nobreak >nul\n"
-                   L"del /f /q \"%s\" >nul 2>&1\n"
-                   L"if exist \"%s\" goto repeat\n"
-                   L"rd \"%s\" >nul 2>&1\n"
-                   L"del /f /q \"%%~f0\" >nul 2>&1\n",
-                   targetExe.c_str(), targetExe.c_str(), targetDir.c_str());
-          fclose(f);
-          STARTUPINFOW si = {sizeof(si)};
-          si.dwFlags = STARTF_USESHOWWINDOW;
-          si.wShowWindow = SW_HIDE;
-          PROCESS_INFORMATION pi = {};
-          std::wstring cmd = L"cmd.exe /c \"" + batPath + L"\"";
-          if (CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE,
-                             CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-            CloseHandle(pi.hProcess);
-            CloseHandle(pi.hThread);
-          }
-        }
-      }
-    } else {
-      DeleteFileW(targetExe.c_str());
-      RemoveDirectoryW(targetDir.c_str());
-    }
-  }
-  return true;
-}
-
-static void AutoSyncInstalledExe() {
-  std::wstring targetDir, targetExe;
-  if (!GetInstalledPaths(targetDir, targetExe))
-    return;
-  if (!IsAppInstalled())
-    return;
-  wchar_t curExe[MAX_PATH];
-  GetModuleFileNameW(nullptr, curExe, MAX_PATH);
-  if (_wcsicmp(curExe, targetExe.c_str()) != 0) {
-    InstallToLocalApp();
-  }
+  if (SUCCEEDED(initialized)) CoUninitialize();
+  return SUCCEEDED(result) ? ShortcutResult::Saved : ShortcutResult::Failed;
 }
 
 static void AppendRecentMenu(HMENU root) {
@@ -1606,7 +1387,6 @@ static void AppendLangMenu(HMENU root) {
   AddCheck(lg, IDM_LENZH, L(L_LANG_ZH), g_cfg.lang == 3);
   AppendMenuW(lg, MF_SEPARATOR, 0, nullptr);
   AddMI(lg, IDM_LENIMP, L(L_LANG_IMPORT), 0xE896);
-  AddMI(lg, IDM_LENTR, L(L_LANG_TRANSLATE), 0xE8A1);
   AppendMenuW(root, MF_POPUP, (UINT_PTR)lg, L(L_LANG));
   IconLast(root, 0xE774);
 }
@@ -1632,10 +1412,7 @@ static void AppendStatusbarMenu(HMENU root) {
 }
 
 static void AppendBottomMenu(HMENU root) {
-  if (Update_Found())
-    AddMI(root, IDM_UPDATE, L(L_UPDATE_AVAIL), 0xE777);
   AddMI(root, IDM_ABOUT, L(L_ABOUT), 0xE946);
-  AddMI(root, IDM_DONATE, L(L_DONATE), 0xEB51);
   AddMI(root, IDM_EXIT, L(L_EXIT), 0xE711);
 }
 
@@ -1863,13 +1640,6 @@ static void BuildMenu(HMENU root) {
                    g_cfg.trayEnable != 0, 0xE770);
   AddCheckWithIcon(root, IDM_AUTOMINIMIZE, L(L_AUTOMINIMIZE),
                    g_cfg.autoMinimize != 0, 0xE921);
-  bool isAssoc = IsFileAssociationRegistered();
-  AddCheckWithIcon(root, IDM_ASSOC_ONTY, L(L_ASSOC_ONTY), isAssoc, 0xE71B);
-  if (IsAppInstalled())
-    AddMI(root, IDM_UNINSTALL, L(L_UNINSTALL), 0xE74D);
-  else
-    AddMI(root, IDM_INSTALL, L(L_INSTALL), 0xE896);
-
   AppendLangMenu(root);
   AppendMenuW(root, MF_SEPARATOR, 0, nullptr);
   AppendBottomMenu(root);
@@ -2373,18 +2143,6 @@ static void TraySync() {
   }
 }
 
-static void TrayBalloon(const wchar_t *title, const wchar_t *text) {
-  if (!g_trayOn)
-    return;
-  UINT f = g_nid.uFlags;
-  g_nid.uFlags = NIF_INFO;
-  lstrcpynW(g_nid.szInfoTitle, title, 64);
-  lstrcpynW(g_nid.szInfo, text, 256);
-  g_nid.dwInfoFlags = NIIF_INFO;
-  Shell_NotifyIconW(NIM_MODIFY, &g_nid);
-  g_nid.uFlags = f;
-}
-
 static void FmtMmSs(wchar_t *b, size_t n, DWORD ms) {
   swprintf_s(b, n, L"%02d:%02d", (int)(ms / 60000), (int)(ms / 1000 % 60));
 }
@@ -2787,6 +2545,8 @@ static void DoCmd(int id) {
       StatusShow(L(L_ST_NOTHING), 2500);
     break;
   case IDM_PASTE_CLIPBOARD:
+    if (g_state.load() != ST_IDLE || Clicker_IsRunning() || g_recCountdown || g_playCountdown)
+      break;
     if (PasteMacroFromClipboard())
       StatusShow(L(L_CLIPBOARD_LOADED), 2500);
     else
@@ -2794,9 +2554,10 @@ static void DoCmd(int id) {
     break;
   case IDM_CREATE_SHORTCUT:
     if (!g_lastFile.empty()) {
-      if (CreateDesktopShortcut(g_lastFile))
+      auto result = CreatePlaybackShortcut(g_lastFile);
+      if (result == ShortcutResult::Saved)
         StatusShow(L(L_SHORTCUT_SUCCESS), 2500);
-      else
+      else if (result == ShortcutResult::Failed)
         StatusShow(L(L_SHORTCUT_FAIL), 2500);
     } else {
       StatusShow(L(L_ST_NOTHING), 2500);
@@ -3022,12 +2783,6 @@ static void DoCmd(int id) {
     g_cfg.statusbarEta = !g_cfg.statusbarEta;
     ConfigSave();
     break;
-  case IDM_ASSOC_ONTY: {
-    bool reg = IsFileAssociationRegistered();
-    RegisterFileAssociation(!reg);
-    StatusShow(!reg ? L(L_ASSOC_SUCCESS) : L(L_ASSOC_REMOVED), 2500);
-    break;
-  }
   case IDM_TH0:
   case IDM_TH1:
   case IDM_TH2:
@@ -3163,9 +2918,6 @@ static void DoCmd(int id) {
     }
     break;
   }
-  case IDM_LENTR:
-    ShellExecuteW(g_hwnd, L"open", URL_ISSUE, nullptr, nullptr, SW_SHOWNORMAL);
-    break;
   case IDM_HKR0:
   case IDM_HKP0: {
     bool play = id == IDM_HKP0;
@@ -3219,36 +2971,8 @@ static void DoCmd(int id) {
     SetWindowHeight(WinBaseH() + (int)(g_extraH + 0.5f));
     InvalidateRect(g_hwnd, nullptr, FALSE);
     break;
-  case IDM_INSTALL:
-    if (InstallToLocalApp())
-      StatusShow(L(L_INSTALL_SUCCESS), 3000);
-    else
-      StatusShow(L(L_INSTALL_FAIL), 3000);
-    break;
-  case IDM_UNINSTALL: {
-    int res = UiMessage(g_hwnd, L(L_UNINSTALL_CONFIRM), L(L_APPNAME), UI_YESNO,
-                        UI_ICON_WARN);
-    if (res == IDYES) {
-      if (UninstallFromLocalApp()) {
-        StatusShow(L(L_UNINSTALL_SUCCESS), 3000);
-      } else {
-        StatusShow(L(L_UNINSTALL_FAIL), 3000);
-      }
-    }
-    break;
-  }
-  case IDM_UPDATE:
-    if (Update_Found())
-      ShellExecuteW(g_hwnd, L"open", URL_RELEASES, nullptr, nullptr,
-                    SW_SHOWNORMAL);
-    else
-      Update_ManualCheck();
-    break;
   case IDM_ABOUT:
     ShowAbout();
-    break;
-  case IDM_DONATE:
-    ShellExecuteW(g_hwnd, L"open", URL_DONATE, nullptr, nullptr, SW_SHOWNORMAL);
     break;
   case IDM_EXIT:
     ConfigSave();
@@ -3378,7 +3102,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     }
     RECT rmin = GfxMinRect(WIN_W), rclose = GfxCloseRect(WIN_W),
          rpin = GfxPinRect(WIN_W);
-    RECT ric = {0, 0, 30, TB_H}, rub = UpdateBtnRect(), rsb = ReSaveBtnRect();
+    RECT ric = {0, 0, 30, TB_H}, rsb = ReSaveBtnRect();
     if (PtInRect(&rmin, pt))
       nt = 1;
     if (PtInRect(&rclose, pt))
@@ -3387,8 +3111,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
       nt = 3;
     if (PtInRect(&ric, pt))
       nt = 4;
-    if (PtInRect(&rub, pt))
-      nt = 5;
+
     if (PtInRect(&rsb, pt) && g_state.load() == ST_IDLE && !g_events.empty())
       nt = 6;
     UINT tid = 0;
@@ -3409,9 +3132,6 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         break;
       case 4:
         tid = TIP_ICON;
-        break;
-      case 5:
-        tid = TIP_UPDATE;
         break;
       case 6:
         tid = TIP_RESAVE;
@@ -3464,13 +3184,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
       ConfigSave();
     } else if (g_hoverT == 4)
       ShowAbout();
-    else if (g_hoverT == 5) {
-      if (Update_Found())
-        ShellExecuteW(hwnd, L"open", URL_RELEASES, nullptr, nullptr,
-                      SW_SHOWNORMAL);
-      else
-        Update_ManualCheck();
-    } else if (g_hoverT == 6) {
+    else if (g_hoverT == 6) {
       if (g_state.load() == ST_IDLE && !g_events.empty()) {
         if (!g_dirty) {
           StatusShow(L(L_SAVED), 2000);
@@ -3561,20 +3275,16 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     } else if (l == WM_RBUTTONUP)
       TrackMenu();
     return 0;
-  case WM_APP_UPDATE:
-    if (l == 1)
-      TrayBalloon(L(L_UPDATE_AVAIL), L"github.com/Agzes/OntyTask/releases");
-    else if (w) {
-      if (l == 0)
-        StatusShow(L(L_ST_UPTODATE), 3000);
-      else
-        StatusShow(L(L_ST_UPDATEFAIL), 3000);
+  case WM_APP_RECORD_LIMIT:
+    if (g_state.load() == ST_REC) {
+      DoCmd(IDM_REC);
+      StatusShow(L(L_ST_MAX), 3000);
     }
-    if (IsWindow(g_abHwnd))
-      InvalidateRect(g_abHwnd, nullptr, FALSE);
-    InvalidateRect(hwnd, nullptr, FALSE);
     return 0;
   case WM_APP_PLAYDONE:
+    if (g_state.load() != ST_IDLE)
+      return 0;
+    Engine_Shutdown();
     TraySync();
     StatusHide();
     CursorTipHide();
@@ -3585,10 +3295,6 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     if (g_playStopped.load())
       StatusShow(L(L_ST_PLAYSTOP), 2500);
     InvalidateRect(hwnd, nullptr, FALSE);
-    if (g_closeAfterPlay) {
-      DestroyWindow(hwnd);
-      return 0;
-    }
     return 0;
   case WM_APP_QUIT:
     DestroyWindow(hwnd);
@@ -3613,104 +3319,35 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     }
     return DefWindowProcW(hwnd, msg, w, l);
   case WM_COPYDATA: {
-    COPYDATASTRUCT *cds = (COPYDATASTRUCT *)l;
-    if (cds && cds->lpData) {
-      if (cds->dwData == 1) {
-        std::wstring p = CleanPath((const wchar_t *)cds->lpData);
-        if (Engine_Load(p.c_str())) {
-          g_lastFile = p;
-          g_dirty = false;
-          RecentAdd(p);
-          ConfigSave();
-          StatusShow(L(L_ST_LOADED), 2500);
-          InvalidateRect(hwnd, nullptr, FALSE);
-        } else {
-          StatusShow(L(L_ST_INVALID), 2500);
-          UiMessage(hwnd, L(L_ST_INVALID), L(L_APPNAME), UI_OK, UI_ICON_ERROR);
-        }
-      } else if (cds->dwData == 2) {
-        int argc = 0;
-        LPWSTR *argv = CommandLineToArgvW((const wchar_t *)cds->lpData, &argc);
-        if (argv) {
-          std::wstring f;
-          bool play = false, rec = false;
-          for (int i = 1; i < argc; i++) {
-            std::wstring arg = argv[i];
-            if (arg == L"--play" || arg == L"-p")
-              play = true;
-            else if (arg == L"--rec" || arg == L"-r")
-              rec = true;
-            else if ((arg == L"--loop" || arg == L"-l") && i + 1 < argc) {
-              int n = _wtoi(argv[++i]);
-              if (n == 0)
-                g_cfg.continuous = 1;
-              else {
-                g_cfg.loops = n;
-                g_cfg.continuous = 0;
-              }
-            } else if ((arg == L"--speed" || arg == L"-s") && i + 1 < argc) {
-              double sp = _wtof(argv[++i]);
-              if (sp == 0.25)
-                g_cfg.speed = -1;
-              else if (sp == 0.5)
-                g_cfg.speed = 0;
-              else if (sp == 0.75)
-                g_cfg.speed = -2;
-              else if (sp == 1.0)
-                g_cfg.speed = 1;
-              else if (sp == 1.25)
-                g_cfg.speed = -3;
-              else if (sp == 1.5)
-                g_cfg.speed = -4;
-              else if (sp == 0.0)
-                g_cfg.speed = -5;
-              else if (sp == 100.0)
-                g_cfg.speed = 100;
-              else if (sp >= 2 && sp <= 50 && (double)(int)sp == sp)
-                g_cfg.speed = (int)sp;
-              else {
-                g_cfg.speed = 999;
-                g_cfg.speedCustom =
-                    sp < 0.01 ? 0.01 : (sp > 1000.0 ? 1000.0 : sp);
-              }
-            } else if (arg == L"--close-after" || arg == L"-c")
-              g_closeAfterPlay = true;
-            else if (arg == L"--file" || arg == L"-f") {
-              if (i + 1 < argc)
-                f = CleanPath(argv[++i]);
-            } else if (!arg.empty() && arg[0] != L'-') {
-              if (f.empty())
-                f = CleanPath(arg);
-            }
-          }
-          LocalFree(argv);
-          if (!f.empty()) {
-            if (Engine_Load(f.c_str())) {
-              g_lastFile = f;
-              g_dirty = false;
-              RecentAdd(f);
-              ConfigSave();
-              StatusShow(L(L_ST_LOADED), 2500);
-            } else {
-              StatusShow(L(L_ST_INVALID), 2500);
-              UiMessage(hwnd, L(L_ST_INVALID), L(L_APPNAME), UI_OK,
-                        UI_ICON_ERROR);
-            }
-          }
-          if (play)
-            DoCmd(IDM_PLAY);
-          else if (rec)
-            DoCmd(IDM_REC);
-          InvalidateRect(hwnd, nullptr, FALSE);
-        }
-      }
+    auto *request = reinterpret_cast<const COPYDATASTRUCT *>(l);
+    if (!request || g_state.load() != ST_IDLE || Clicker_IsRunning() ||
+        g_dirty || g_recCountdown || g_playCountdown)
+      return FALSE;
+    if (request->dwData == 2 && request->cbData == 0 && !ClickerMode()) {
+      DoCmd(IDM_REC);
+      return TRUE;
     }
+    if (request->dwData != 1 || !request->lpData ||
+        request->cbData < sizeof(wchar_t) ||
+        request->cbData > 32768 * sizeof(wchar_t) ||
+        request->cbData % sizeof(wchar_t))
+      return FALSE;
+    auto path = static_cast<const wchar_t *>(request->lpData);
+    size_t count = request->cbData / sizeof(wchar_t);
+    if (wmemchr(path, L'\0', count) != path + count - 1 || !Engine_Load(path))
+      return FALSE;
+    g_lastFile = path;
+    g_dirty = false;
+    RecentAdd(path);
+    StatusShow(L(L_ST_LOADED), 2500);
+    InvalidateRect(hwnd, nullptr, FALSE);
     return TRUE;
   }
   case WM_DROPFILES: {
     HDROP hDrop = (HDROP)w;
     wchar_t path[MAX_PATH];
-    if (DragQueryFileW(hDrop, 0, path, MAX_PATH)) {
+    if (g_state.load() == ST_IDLE && !Clicker_IsRunning() && !g_dirty &&
+        !g_recCountdown && !g_playCountdown && DragQueryFileW(hDrop, 0, path, MAX_PATH)) {
       std::wstring p = CleanPath(path);
       if (Engine_Load(p.c_str())) {
         g_lastFile = p;
@@ -4182,27 +3819,6 @@ static RECT AbCloseRect() {
   RECT r = {AB_W - 30, 0, AB_W, 30};
   return r;
 }
-static RECT AbUpdRect() {
-  RECT r = {0, AB_H - 58, AB_W * 2 / 3, AB_H - 32};
-  return r;
-}
-static RECT AbDonRect() {
-  RECT r = {AB_W * 2 / 3, AB_H - 58, AB_W, AB_H - 32};
-  return r;
-}
-static RECT AbGhRect() {
-  RECT r = {0, AB_H - 32, AB_W / 3, AB_H};
-  return r;
-}
-static RECT AbLiRect() {
-  RECT r = {AB_W / 3, AB_H - 32, AB_W * 2 / 3, AB_H};
-  return r;
-}
-static RECT AbCrRect() {
-  RECT r = {AB_W * 2 / 3, AB_H - 32, AB_W, AB_H};
-  return r;
-}
-
 static std::vector<std::wstring> WrapText(HDC dc, const std::wstring &s,
                                           int maxW) {
   std::vector<std::wstring> out;
@@ -4325,100 +3941,6 @@ static LRESULT CALLBACK AboutProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                  Gdiplus::RectF(18.0f, (REAL)dy + 6, (REAL)(AB_W - 36), 30.0f),
                  &SfL(), &dim);
 
-    RECT ru = AbUpdRect(), rd = AbDonRect();
-    if (hover == 4) {
-      g.SetSmoothingMode(Gdiplus::SmoothingModeNone);
-      Gdiplus::SolidBrush hb(Gdiplus::Color(35, 90, 90, 90));
-      g.FillRectangle(&hb, (REAL)ru.left, (REAL)ru.top,
-                      (REAL)(ru.right - ru.left), (REAL)(ru.bottom - ru.top));
-      g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    }
-    if (hover == 6) {
-      g.SetSmoothingMode(Gdiplus::SmoothingModeNone);
-      Gdiplus::SolidBrush hb(Gdiplus::Color(35, 90, 90, 90));
-      g.FillRectangle(&hb, (REAL)rd.left, (REAL)rd.top,
-                      (REAL)(rd.right - rd.left), (REAL)(rd.bottom - rd.top));
-      g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    }
-    g.FillRectangle(&bb, (REAL)ru.left, (REAL)ru.top,
-                    (REAL)(rd.right - ru.left), 1.0f);
-    g.FillRectangle(&bb, (REAL)ru.left, (REAL)(ru.bottom - 1),
-                    (REAL)(rd.right - ru.left), 1.0f);
-    g.FillRectangle(&bb, (REAL)rd.left, (REAL)rd.top, 1.0f,
-                    (REAL)(rd.bottom - rd.top));
-    const wchar_t *upTxt = L(L_UPDATE);
-    int ust = Update_State();
-    if (ust == UR_LATEST)
-      upTxt = L(L_ST_UPTODATE);
-    else if (ust == UR_FOUND)
-      upTxt = L(L_UPDATE_AVAIL);
-    else if (ust == UR_FAIL)
-      upTxt = L(L_ST_UPDATEFAIL);
-    Gdiplus::SolidBrush ufb(GdiCol(ust == UR_FOUND ? RecRed()
-                                   : (ust == UR_LATEST || ust == UR_CHECKING)
-                                       ? ThAccent()
-                                       : ThDim()));
-    g.DrawString(upTxt, -1, &f9,
-                 Gdiplus::RectF((REAL)ru.left, (REAL)ru.top,
-                                (REAL)(ru.right - ru.left),
-                                (REAL)(ru.bottom - ru.top)),
-                 &SfC(), &ufb);
-    Gdiplus::SolidBrush dnfb(GdiCol(ThAccent()));
-    g.DrawString(L(L_DONATE), -1, &f9,
-                 Gdiplus::RectF((REAL)rd.left, (REAL)rd.top,
-                                (REAL)(rd.right - rd.left),
-                                (REAL)(rd.bottom - rd.top)),
-                 &SfC(), &dnfb);
-    RECT rg = AbGhRect(), rl2 = AbLiRect(), rcr = AbCrRect();
-    Gdiplus::Color ghc = light
-                             ? GdiCol(hover == 1 ? ThHover2() : ThBg2())
-                             : Gdiplus::Color(hover == 1 ? 70 : 50, 60, 60, 60);
-    Gdiplus::Color lic = light
-                             ? GdiCol(hover == 2 ? ThHover2() : ThBg2())
-                             : Gdiplus::Color(hover == 2 ? 70 : 50, 60, 60, 60);
-    Gdiplus::Color crc = light
-                             ? GdiCol(hover == 5 ? ThHover2() : ThBg2())
-                             : Gdiplus::Color(hover == 5 ? 70 : 50, 60, 60, 60);
-    Gdiplus::SolidBrush ghf(ghc);
-    Gdiplus::SolidBrush lif(lic);
-    Gdiplus::SolidBrush crf(crc);
-    g.FillRectangle(&ghf, (REAL)rg.left, (REAL)rg.top,
-                    (REAL)(rg.right - rg.left), (REAL)(rg.bottom - rg.top));
-    g.FillRectangle(&lif, (REAL)rl2.left, (REAL)rl2.top,
-                    (REAL)(rl2.right - rl2.left), (REAL)(rl2.bottom - rl2.top));
-    g.FillRectangle(&crf, (REAL)rcr.left, (REAL)rcr.top,
-                    (REAL)(rcr.right - rcr.left), (REAL)(rcr.bottom - rcr.top));
-    g.FillRectangle(&bb, (REAL)rg.left, (REAL)rg.top, 1.0f,
-                    (REAL)(rg.bottom - rg.top));
-    g.FillRectangle(&bb, (REAL)rl2.left, (REAL)rg.top, 1.0f,
-                    (REAL)(rg.bottom - rg.top));
-    g.FillRectangle(&bb, (REAL)rcr.left, (REAL)rl2.top, 1.0f,
-                    (REAL)(rl2.bottom - rl2.top));
-    g.FillRectangle(&bb, (REAL)(rcr.right - 1), (REAL)rcr.top, 1.0f,
-                    (REAL)(rcr.bottom - rcr.top));
-    g.FillRectangle(&bb, (REAL)rg.left, (REAL)rg.bottom - 1,
-                    (REAL)(rcr.right - rg.left), 1.0f);
-    static Gdiplus::StringFormat sfA;
-    sfA.SetAlignment(Gdiplus::StringAlignmentCenter);
-    sfA.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-    sfA.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-    COLORREF btnTxt = light ? ThText() : RGB(255, 255, 255);
-    Gdiplus::SolidBrush btb(GdiCol(btnTxt));
-    g.DrawString(L(L_GITHUB), -1, &f8b,
-                 Gdiplus::RectF((REAL)rg.left, (REAL)rg.top,
-                                (REAL)(rg.right - rg.left),
-                                (REAL)(rg.bottom - rg.top)),
-                 &sfA, &btb);
-    g.DrawString(L(L_LICENSE), -1, &f8b,
-                 Gdiplus::RectF((REAL)rl2.left, (REAL)rl2.top,
-                                (REAL)(rl2.right - rl2.left),
-                                (REAL)(rl2.bottom - rl2.top)),
-                 &sfA, &btb);
-    g.DrawString(L(L_CREDITS), -1, &f8b,
-                 Gdiplus::RectF((REAL)rcr.left, (REAL)rcr.top,
-                                (REAL)(rcr.right - rcr.left),
-                                (REAL)(rcr.bottom - rcr.top)),
-                 &sfA, &btb);
     BitBlt(hdc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
     SelectObject(mem, old);
     DeleteObject(bm);
@@ -4428,15 +3950,8 @@ static LRESULT CALLBACK AboutProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   }
   case WM_MOUSEMOVE: {
     POINT pt = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
-    RECT rg = AbGhRect(), rl = AbLiRect(), cr = AbCrRect(), rcl = AbCloseRect(),
-         ru = AbUpdRect(), rd = AbDonRect();
-    int nh = PtInRect(&rg, pt)    ? 1
-             : PtInRect(&rl, pt)  ? 2
-             : PtInRect(&cr, pt)  ? 5
-             : PtInRect(&rcl, pt) ? 3
-             : PtInRect(&ru, pt)  ? 4
-             : PtInRect(&rd, pt)  ? 6
-                                  : 0;
+    RECT close = AbCloseRect();
+    int nh = PtInRect(&close, pt) ? 3 : 0;
     if (d && nh != d->hover) {
       d->hover = nh;
       InvalidateRect(h, nullptr, FALSE);
@@ -4458,23 +3973,9 @@ static LRESULT CALLBACK AboutProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   case WM_LBUTTONUP:
     if (!d)
       return 0;
-    if (d->hover == 1)
-      ShellExecuteW(h, L"open", URL_GITHUB, nullptr, nullptr, SW_SHOWNORMAL);
-    else if (d->hover == 2)
-      ShellExecuteW(h, L"open", URL_LICENSE, nullptr, nullptr, SW_SHOWNORMAL);
-    else if (d->hover == 5)
-      ShellExecuteW(h, L"open", URL_CREDITS, nullptr, nullptr, SW_SHOWNORMAL);
-    else if (d->hover == 6)
-      ShellExecuteW(h, L"open", URL_DONATE, nullptr, nullptr, SW_SHOWNORMAL);
-    else if (d->hover == 3) {
+    if (d->hover == 3) {
       d->done = true;
       DestroyWindow(h);
-    } else if (d->hover == 4) {
-      if (Update_State() == UR_FOUND)
-        ShellExecuteW(h, L"open", URL_RELEASES, nullptr, nullptr,
-                      SW_SHOWNORMAL);
-      else
-        Update_ManualCheck();
     }
     return 0;
   case WM_DESTROY:
@@ -4532,73 +4033,124 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
       SetProcessDPIAware();
   }
 
-  struct CliArgs {
-    std::wstring file;
-    bool play = false;
-    bool rec = false;
-    bool min = false;
-    bool closeAfter = false;
-    int loop = -1;
-    double speed = -100.0;
-  } cli;
-
+  std::wstring file;
+  bool play = false, record = false, minimize = false, validate = false;
+  int repeat = -1;
+  double speed = -1;
+  DWORD delay = 0;
+  bool invalid = false;
   int argc = 0;
   LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-  if (argv) {
-    for (int i = 1; i < argc; i++) {
-      std::wstring arg = argv[i];
-      if (arg == L"--install" || arg == L"-i") {
-        InstallToLocalApp();
-        LocalFree(argv);
-        return 0;
-      } else if (arg == L"--uninstall" || arg == L"-u") {
-        UninstallFromLocalApp();
-        LocalFree(argv);
-        return 0;
-      } else if (arg == L"--play" || arg == L"-p")
-        cli.play = true;
-      else if (arg == L"--rec" || arg == L"-r")
-        cli.rec = true;
-      else if (arg == L"--min" || arg == L"-m" || arg == L"--hide")
-        cli.min = true;
-      else if (arg == L"--close-after" || arg == L"-c")
-        cli.closeAfter = true;
-      else if ((arg == L"--loop" || arg == L"-l") && i + 1 < argc) {
-        cli.loop = _wtoi(argv[++i]);
-      } else if ((arg == L"--speed" || arg == L"-s") && i + 1 < argc) {
-        wchar_t *endp = nullptr;
-        cli.speed = wcstod(argv[++i], &endp);
-      } else if (arg == L"--file" || arg == L"-f") {
-        if (i + 1 < argc)
-          cli.file = CleanPath(argv[++i]);
-      } else if (!arg.empty() && arg[0] != L'-') {
-        if (cli.file.empty())
-          cli.file = CleanPath(arg);
+  if (!argv)
+    return 1;
+  for (int i = 1; i < argc && !invalid; ++i) {
+    std::wstring arg = argv[i];
+    if (arg == L"--play" || arg == L"-p")
+      play = true;
+    else if (arg == L"--rec" || arg == L"-r")
+      record = true;
+    else if (arg == L"--min" || arg == L"-m" || arg == L"--hide")
+      minimize = true;
+    else if (arg == L"--close-after" || arg == L"-c")
+      continue;
+    else if (arg == L"--validate-only")
+      validate = true;
+    else if (arg == L"--file" || arg == L"-f") {
+      if (++i >= argc || !file.empty() || !*argv[i])
+        invalid = true;
+      else
+        file = argv[i];
+    } else if (arg == L"--speed" || arg == L"-s" || arg == L"--repeat" ||
+               arg == L"--loop" || arg == L"-l" || arg == L"--delay") {
+      if (++i >= argc) {
+        invalid = true;
+        break;
       }
+      wchar_t *end = nullptr;
+      errno = 0;
+      if (arg == L"--speed" || arg == L"-s") {
+        speed = wcstod(argv[i], &end);
+        invalid = !std::isfinite(speed) || speed < 0 ||
+                  (speed > 0 && speed < 0.01) || speed > 1000.0;
+      } else {
+        long value = wcstol(argv[i], &end, 10);
+        if (arg == L"--delay") {
+          invalid = value < 0 || value > 60000;
+          if (!invalid) delay = static_cast<DWORD>(value);
+        } else {
+          invalid = value < 1 || value > 99999;
+          if (!invalid) repeat = static_cast<int>(value);
+        }
+      }
+      invalid = invalid || errno == ERANGE || end == argv[i] || *end;
+    } else if (!arg.empty() && arg.front() != L'-' && file.empty())
+      file = std::move(arg);
+    else
+      invalid = true;
+  }
+  LocalFree(argv);
+  if (invalid || ((play || validate) && (file.empty() || record)) ||
+      (!play && !validate && (repeat != -1 || speed >= 0 || delay != 0)))
+    return 1;
+
+  if (!file.empty()) {
+    DWORD size = GetFullPathNameW(file.c_str(), 0, nullptr, nullptr);
+    if (!size || size > 32768)
+      return 1;
+    std::wstring fullPath(size, L'\0');
+    DWORD length = GetFullPathNameW(file.c_str(), size, fullPath.data(), nullptr);
+    if (!length || length >= size)
+      return 1;
+    fullPath.resize(length);
+    file.swap(fullPath);
+  }
+
+  if (play || validate) {
+    ConfigLoad();
+    DWORD attributes = GetFileAttributesW(file.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY))
+      return 2;
+    if (!Engine_Load(file.c_str()) || g_events.empty())
+      return 3;
+    if (validate)
+      return 0;
+    if (repeat > 0)
+      g_cfg.loops = repeat;
+    g_cfg.continuous = 0;
+    if (speed >= 0) {
+      g_cfg.speed = speed == 0 ? -5 : 999;
+      g_cfg.speedCustom = speed;
     }
-    LocalFree(argv);
+    return Engine_PlayOnce(delay);
   }
 
   HANDLE mutex = CreateMutexW(nullptr, FALSE, L"OntyTask.SingleInstance");
+  if (!mutex)
+    return 4;
   if (GetLastError() == ERROR_ALREADY_EXISTS) {
     HWND prev = FindWindowW(L"OntyTaskMain", nullptr);
+    int result = 4;
     if (prev) {
-      std::wstring cmdLine = GetCommandLineW();
-      COPYDATASTRUCT cds = {};
-      cds.dwData = 2;
-      cds.cbData = (DWORD)((cmdLine.size() + 1) * sizeof(wchar_t));
-      cds.lpData = (PVOID)cmdLine.c_str();
-      SendMessageW(prev, WM_COPYDATA, 0, (LPARAM)&cds);
-      if (!cli.min) {
-        ShowWindow(prev, SW_SHOW);
-        SetForegroundWindow(prev);
+      COPYDATASTRUCT request{};
+      request.dwData = record ? 2 : 1;
+      if (!record && !file.empty()) {
+        request.cbData = static_cast<DWORD>((file.size() + 1) * sizeof(wchar_t));
+        request.lpData = file.data();
+      }
+      DWORD_PTR accepted = 0;
+      if ((!record && file.empty()) ||
+          (SendMessageTimeoutW(prev, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&request),
+                               SMTO_ABORTIFHUNG, 2000, &accepted) && accepted)) {
+        if (!minimize) {
+          ShowWindow(prev, SW_SHOW);
+          SetForegroundWindow(prev);
+        }
+        result = 0;
       }
     }
     CloseHandle(mutex);
-    return 0;
+    return result;
   }
-
-  AutoSyncInstalledExe();
 
   ConfigLoad();
   LangInit();
@@ -4623,11 +4175,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                            startH, nullptr, nullptr, hInst, nullptr);
   ApplyOpacity();
 
-  if (!cli.file.empty()) {
-    if (Engine_Load(cli.file.c_str())) {
-      g_lastFile = cli.file;
+  if (!file.empty()) {
+    if (Engine_Load(file.c_str())) {
+      g_lastFile = file;
       g_dirty = false;
-      RecentAdd(cli.file);
+      RecentAdd(file);
       StatusShow(L(L_ST_LOADED), 2500);
       InvalidateRect(g_hwnd, nullptr, FALSE);
     } else {
@@ -4636,55 +4188,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     }
   }
 
-  if (cli.closeAfter)
-    g_closeAfterPlay = true;
-  if (cli.loop >= 0) {
-    if (cli.loop == 0)
-      g_cfg.continuous = 1;
-    else {
-      g_cfg.loops = cli.loop;
-      g_cfg.continuous = 0;
-    }
-  }
-  if (cli.speed > -90.0) {
-    if (cli.speed == 0.25)
-      g_cfg.speed = -1;
-    else if (cli.speed == 0.5)
-      g_cfg.speed = 0;
-    else if (cli.speed == 0.75)
-      g_cfg.speed = -2;
-    else if (cli.speed == 1.0)
-      g_cfg.speed = 1;
-    else if (cli.speed == 1.25)
-      g_cfg.speed = -3;
-    else if (cli.speed == 1.5)
-      g_cfg.speed = -4;
-    else if (cli.speed == 0.0)
-      g_cfg.speed = -5;
-    else if (cli.speed == 100.0)
-      g_cfg.speed = 100;
-    else if (cli.speed >= 2 && cli.speed <= 50 &&
-             (double)(int)cli.speed == cli.speed)
-      g_cfg.speed = (int)cli.speed;
-    else {
-      g_cfg.speed = 999;
-      g_cfg.speedCustom =
-          cli.speed < 0.01 ? 0.01 : (cli.speed > 1000.0 ? 1000.0 : cli.speed);
-    }
-  }
-
-  if (!cli.min)
+  if (!minimize)
     ShowWindow(g_hwnd, SW_SHOW);
   else
     ShowWindow(g_hwnd, SW_HIDE);
 
-  Engine_InitRawInput();
   TrayAdd();
-  Update_AutoCheck();
 
-  if (cli.play)
-    DoCmd(IDM_PLAY);
-  else if (cli.rec)
+  if (record)
     DoCmd(IDM_REC);
 
   MSG m;

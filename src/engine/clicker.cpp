@@ -12,6 +12,7 @@ static std::atomic<int> g_stopReason{0};
 static std::atomic<int> g_mouseDown{0};
 static HHOOK g_mouseHook = nullptr;
 static HANDLE g_stopEvent = nullptr;
+static HANDLE g_activity = nullptr;
 static ClickerParams g_params;
 static const ULONG_PTR kInjected = 0x4F4E5459;
 
@@ -54,20 +55,12 @@ static void SendKeyEvent(WORD vk, bool up) {
   SendInput(1, &in, sizeof(in));
 }
 
+static void HoldDown(const ClickerParams &p);
+static void HoldUp(const ClickerParams &p);
+
 static void SendKeyTap(const ClickerParams &p) {
-  WORD mods[4] = {VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN};
-  int bits[4] = {HK_CTRL, HK_SHIFT, HK_ALT, HK_WIN};
-  int count = 0;
-  for (int i = 0; i < 4; i++) {
-    if (p.keyMods & bits[i]) {
-      SendKeyEvent(mods[i], false);
-      count++;
-    }
-  }
-  SendKeyEvent((WORD)p.keyVk, false);
-  SendKeyEvent((WORD)p.keyVk, true);
-  for (int i = count - 1; i >= 0; i--)
-    SendKeyEvent(mods[i], true);
+  HoldDown(p);
+  HoldUp(p);
 }
 
 static void HoldDown(const ClickerParams &p) {
@@ -265,6 +258,9 @@ static void ClickerThread() {
       break;
   }
   timeEndPeriod(1);
+  CloseHandle(g_activity);
+  g_activity = nullptr;
+  g_run.store(false);
   g_running.store(false);
 }
 
@@ -295,6 +291,9 @@ void Clicker_Start(const ClickerParams &params) {
   ResetEvent(g_stopEvent);
   if (g_thread.joinable())
     g_thread.join();
+  g_activity = Engine_AcquireActivity();
+  if (!g_activity)
+    return;
   g_run.store(true);
   g_running.store(true);
   g_stopReason.store(0);

@@ -1,5 +1,7 @@
 ﻿#pragma once
 #include <cstdlib>
+#include <cmath>
+#include <objbase.h>
 #include <cwchar>
 #include <string>
 #include <windows.h>
@@ -28,15 +30,26 @@ inline bool Eat(Js &j, wchar_t c) {
 
 inline bool Num(Js &j, double &out) {
   Ws(j);
-  if (j.p >= j.e)
-    return false;
+  const wchar_t *start = j.p;
+  auto digit = [&] { return j.p < j.e && *j.p >= L'0' && *j.p <= L'9'; };
+  if (j.p < j.e && *j.p == L'-') ++j.p;
+  if (!digit()) return false;
+  if (*j.p++ != L'0')
+    while (digit()) ++j.p;
+  if (j.p < j.e && *j.p == L'.') {
+    ++j.p;
+    if (!digit()) return false;
+    while (digit()) ++j.p;
+  }
+  if (j.p < j.e && (*j.p == L'e' || *j.p == L'E')) {
+    ++j.p;
+    if (j.p < j.e && (*j.p == L'+' || *j.p == L'-')) ++j.p;
+    if (!digit()) return false;
+    while (digit()) ++j.p;
+  }
   wchar_t *end = nullptr;
-  double v = wcstod(j.p, &end);
-  if (end == j.p)
-    return false;
-  out = v;
-  j.p = end;
-  return true;
+  out = wcstod(start, &end);
+  return end == j.p && std::isfinite(out);
 }
 
 inline bool Bool(Js &j, bool &out) {
@@ -124,9 +137,9 @@ inline bool Str(Js &j, std::wstring &out) {
   return false;
 }
 
-inline bool SkipVal(Js &j) {
+inline bool SkipVal(Js &j, unsigned depth = 0) {
   Ws(j);
-  if (j.p >= j.e)
+  if (j.p >= j.e || depth > 64)
     return false;
   wchar_t c = *j.p;
   if (c == L'"') {
@@ -134,27 +147,25 @@ inline bool SkipVal(Js &j) {
     return Str(j, s);
   }
   if (c == L'{' || c == L'[') {
-    wchar_t open = c, close = (c == L'{') ? L'}' : L']';
     ++j.p;
-    int d = 1;
-    while (j.p < j.e && d > 0) {
-      wchar_t k = *j.p++;
-      if (k == open)
-        ++d;
-      else if (k == close)
-        --d;
-      else if (k == L'"') {
-        --j.p;
-        std::wstring s;
-        if (!Str(j, s))
-          return false;
+    const wchar_t close = c == L'{' ? L'}' : L']';
+    if (Eat(j, close)) return true;
+    do {
+      if (c == L'{') {
+        std::wstring name;
+        if (!Str(j, name) || !Eat(j, L':')) return false;
       }
-    }
-    return d == 0;
+      if (!SkipVal(j, depth + 1)) return false;
+    } while (Eat(j, L','));
+    return Eat(j, close);
   }
-  while (j.p < j.e && *j.p != L',' && *j.p != L'}' && *j.p != L']')
-    ++j.p;
-  return true;
+  if (j.e - j.p >= 4 && wcsncmp(j.p, L"null", 4) == 0) {
+    j.p += 4;
+    return true;
+  }
+  bool flag;
+  double number;
+  return Bool(j, flag) || Num(j, number);
 }
 
 inline std::string ToUtf8(const std::wstring &w) {
@@ -171,9 +182,12 @@ inline std::string ToUtf8(const std::wstring &w) {
 inline std::wstring ToWide(const std::string &u) {
   if (u.empty())
     return std::wstring();
-  int n = MultiByteToWideChar(CP_UTF8, 0, u.c_str(), (int)u.size(), nullptr, 0);
-  std::wstring w((size_t)n, 0);
-  MultiByteToWideChar(CP_UTF8, 0, u.c_str(), (int)u.size(), &w[0], n);
+  int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, u.data(),
+                              static_cast<int>(u.size()), nullptr, 0);
+  if (!n) return {};
+  std::wstring w(static_cast<size_t>(n), 0);
+  MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, u.data(),
+                      static_cast<int>(u.size()), w.data(), n);
   return w;
 }
 
@@ -182,11 +196,12 @@ inline bool ReadTextFile(const wchar_t *path, std::string &out) {
                          OPEN_EXISTING, 0, nullptr);
   if (h == INVALID_HANDLE_VALUE)
     return false;
-  DWORD sz = GetFileSize(h, nullptr);
-  if (sz == INVALID_FILE_SIZE || sz > 32 * 1024 * 1024) {
+  LARGE_INTEGER size{};
+  if (!GetFileSizeEx(h, &size) || size.QuadPart > 32 * 1024 * 1024) {
     CloseHandle(h);
     return false;
   }
+  DWORD sz = static_cast<DWORD>(size.QuadPart);
   out.resize(sz);
   DWORD rd = 0;
   BOOL ok = sz == 0 || ReadFile(h, &out[0], sz, &rd, nullptr);
@@ -195,15 +210,31 @@ inline bool ReadTextFile(const wchar_t *path, std::string &out) {
 }
 
 inline bool WriteTextFile(const wchar_t *path, const std::string &data) {
-  HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                         FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (data.size() > 32u * 1024 * 1024)
+    return false;
+  GUID id{};
+  wchar_t suffix[40]{};
+  if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, suffix, 40))
+    return false;
+  std::wstring temporary(path);
+  size_t separator = temporary.find_last_of(L"/\\\\");
+  temporary.resize(separator == std::wstring::npos ? 0 : separator + 1);
+  temporary += suffix;
+  temporary += L".tmp";
+  HANDLE h = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr,
+                         CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (h == INVALID_HANDLE_VALUE)
     return false;
-  DWORD w = 0;
-  BOOL ok = data.empty() ||
-            WriteFile(h, data.data(), (DWORD)data.size(), &w, nullptr);
+  DWORD written = 0;
+  bool ok = WriteFile(h, data.data(), static_cast<DWORD>(data.size()), &written, nullptr) &&
+            written == data.size() && FlushFileBuffers(h);
   CloseHandle(h);
-  return ok && w == data.size();
+  if (ok)
+    ok = MoveFileExW(temporary.c_str(), path,
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+  if (!ok)
+    DeleteFileW(temporary.c_str());
+  return ok;
 }
 
 } // namespace json

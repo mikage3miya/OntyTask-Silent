@@ -15,10 +15,13 @@ struct MAc {
   LONG x, y;
   BYTE btn;
   BYTE vk;
+  WORD scan = 0;
   DWORD flags;
   bool mDown;
   bool mUp;
   bool relative;
+  bool hasPosition = false;
+  bool horizontal = false;
   std::vector<std::pair<WORD, WORD>> path;
   std::vector<WORD> pdelays;
   SHORT wheel;
@@ -38,13 +41,14 @@ bool HotkeyDown(int mods, int vk);
 bool Engine_PanicKeyDown();
 std::wstring FmtHk(int mods, int vk);
 
-void Engine_InitRawInput();
 void Engine_RawInput(LPARAM l);
 void Engine_FlushMoves();
 
 bool Engine_Record();
 bool Engine_RecordStop();
+HANDLE Engine_AcquireActivity();
 bool Engine_Play();
+int Engine_PlayOnce(DWORD delay);
 void Engine_PlayStop();
 double Engine_PlayProgress();
 double Engine_PlayEtaMs();

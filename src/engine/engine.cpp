@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+
 #include <mutex>
 #include <string>
 #include <thread>
@@ -18,10 +19,28 @@ std::atomic<bool> g_mouseMovedDuringPlay{false};
 DWORD g_startTick = 0;
 
 static std::atomic<bool> g_playStop{false};
+static std::atomic<bool> g_inputFailed{false};
+static HANDLE g_engineActivity = nullptr;
+static Config g_playConfig;
+static DWORD g_startDelay = 0;
+static bool CheckPanic();
+
+HANDLE Engine_AcquireActivity() {
+  HANDLE handle = CreateMutexW(nullptr, FALSE, L"Local\\OntyTask.InputActivity");
+  if (handle && GetLastError() == ERROR_ALREADY_EXISTS) {
+    CloseHandle(handle);
+    return nullptr;
+  }
+  return handle;
+}
+
+static void ReleaseActivity() {
+  CloseHandle(g_engineActivity);
+  g_engineActivity = nullptr;
+}
 static HHOOK g_kbHook = nullptr;
 static HHOOK g_msHook = nullptr;
 static HHOOK g_playMsHook = nullptr;
-static bool g_keysDown[256];
 static bool g_recIgnore[256];
 static bool g_stopHotkeySeen = false;
 static DWORD g_stopHotkeyTick = 0;
@@ -34,13 +53,15 @@ static bool g_rawOk = false;
 static HWND g_targetHwnd = nullptr;
 
 static const int MAX_EVENTS = 100000;
+static constexpr size_t MAX_PATH_POINTS = 1000000;
+static size_t g_recordPathPoints = 0;
 
 static std::mutex g_mvMtx;
 static std::vector<std::pair<WORD, WORD>> g_pendingRel;
 static std::vector<WORD> g_pendingRelD;
 static bool g_hasRelative = false;
 static LONG g_rawAccX = 0, g_rawAccY = 0;
-static double g_lastMoveMs = 0;
+static std::atomic<double> g_lastMoveMs{0};
 static double g_lastEventMs = 0;
 static std::atomic<bool> g_stopPending{false};
 static std::thread g_deltaTh;
@@ -157,12 +178,14 @@ static double NowMs() {
   return (double)c.QuadPart * 1000.0 / (double)freq.QuadPart;
 }
 
-static void PreciseSleepMs(double ms) {
+static bool PreciseSleepMs(double ms) {
   double target = NowMs() + ms;
   for (;;) {
     double r = target - NowMs();
+    if (CheckPanic())
+      return false;
     if (r <= 0)
-      return;
+      return true;
     if (r > 20)
       Sleep(10);
     else if (r > 2)
@@ -172,13 +195,19 @@ static void PreciseSleepMs(double ms) {
   }
 }
 
-void Engine_InitRawInput() {
+static void Engine_InitRawInput() {
   RAWINPUTDEVICE rid = {};
   rid.usUsagePage = 0x01;
   rid.usUsage = 0x02;
   rid.dwFlags = RIDEV_INPUTSINK;
   rid.hwndTarget = g_hwnd;
   g_rawOk = RegisterRawInputDevices(&rid, 1, sizeof(rid)) != FALSE;
+}
+
+static void StopRawInput() {
+  RAWINPUTDEVICE rid{1, 2, RIDEV_REMOVE, nullptr};
+  RegisterRawInputDevices(&rid, 1, sizeof(rid));
+  g_rawOk = false;
 }
 
 void Engine_RawInput(LPARAM l) {
@@ -216,8 +245,8 @@ void Engine_RawInput(LPARAM l) {
 
 static bool PushAct(const MAc &a) {
   if (g_events.size() >= MAX_EVENTS) {
-    Engine_RecordStop();
-    StatusShow(L(L_ST_MAX), 3000);
+    g_stopPending = true;
+    PostMessageW(g_hwnd, WM_APP + 8, 0, 0);
     return false;
   }
   g_events.push_back(a);
@@ -226,8 +255,8 @@ static bool PushAct(const MAc &a) {
 
 static LONG g_pendingStartX = 0, g_pendingStartY = 0;
 
-static void FlushRawDeltas() {
-  if (g_state.load() != ST_REC || g_stopPending.load())
+static void FlushRawDeltas(bool final = false) {
+  if (g_state.load() != ST_REC || (!final && g_stopPending.load()))
     return;
   std::lock_guard<std::mutex> lk(g_mvMtx);
   int dx = (int)g_rawAccX;
@@ -241,6 +270,14 @@ static void FlushRawDeltas() {
   if (moveDelay < 1)
     moveDelay = 1;
   g_lastMoveMs = now;
+  if (g_recordPathPoints >= MAX_PATH_POINTS) {
+    g_stopPending = true;
+    PostMessageW(g_hwnd, WM_APP + 8, 0, 0);
+    return;
+  }
+  ++g_recordPathPoints;
+  dx = (std::clamp)(dx, -32768, 32767);
+  dy = (std::clamp)(dy, -32768, 32767);
   g_pendingRel.push_back({(WORD)(SHORT)dx, (WORD)(SHORT)dy});
   g_pendingRelD.push_back((WORD)(std::min)((DWORD)65535, moveDelay));
   g_hasRelative = true;
@@ -259,6 +296,7 @@ static bool TakePendingMoves(MAc &mv) {
   mv.path = std::move(g_pendingRel);
   mv.pdelays = std::move(g_pendingRelD);
   mv.relative = g_hasRelative;
+  mv.hasPosition = true;
   mv.x = g_pendingStartX;
   mv.y = g_pendingStartY;
   g_hasRelative = true;
@@ -371,14 +409,6 @@ static LRESULT CALLBACK RecKbProc(int code, WPARAM w, LPARAM l) {
       return CallNextHookEx(nullptr, code, w, l);
     }
 
-    if (up)
-      g_keysDown[vk] = false;
-    else {
-      if (g_keysDown[vk])
-        return CallNextHookEx(nullptr, code, w, l);
-      g_keysDown[vk] = true;
-    }
-
     if (!up && IsAppHotkeyKey(vk)) {
       g_recIgnore[vk] = true;
       return CallNextHookEx(nullptr, code, w, l);
@@ -404,6 +434,7 @@ static LRESULT CALLBACK RecKbProc(int code, WPARAM w, LPARAM l) {
     MAc a;
     a.type = up ? A_KU : A_KD;
     a.vk = vk;
+    a.scan = static_cast<WORD>(p->scanCode);
     a.flags = (p->flags & LLKHF_EXTENDED) ? KEYEVENTF_EXTENDEDKEY : 0;
     a.delay = delay > 65535 ? 65535 : delay;
     PushAct(a);
@@ -466,6 +497,7 @@ static LRESULT CALLBACK RecMsProc(int code, WPARAM w, LPARAM l) {
 
       MAc action;
       action.type = A_MD;
+      action.hasPosition = true;
       action.x = p->pt.x;
       action.y = p->pt.y;
       action.delay = delay > 65535 ? 65535 : delay;
@@ -502,6 +534,7 @@ static LRESULT CALLBACK RecMsProc(int code, WPARAM w, LPARAM l) {
 
       MAc action;
       action.type = A_MU;
+      action.hasPosition = true;
       action.x = p->pt.x;
       action.y = p->pt.y;
       action.delay = delay > 65535 ? 65535 : delay;
@@ -530,10 +563,12 @@ static LRESULT CALLBACK RecMsProc(int code, WPARAM w, LPARAM l) {
 
       MAc action;
       action.type = A_WH;
+      action.hasPosition = true;
       action.x = p->pt.x;
       action.y = p->pt.y;
       action.delay = delay > 65535 ? 65535 : delay;
       action.wheel = delta;
+      action.horizontal = msg == WM_MOUSEHWHEEL;
       action.btn = (delta < 0) ? 1 : 0;
       PushAct(action);
       g_lastEventMs = now;
@@ -572,6 +607,7 @@ static LRESULT CALLBACK RecMsProc(int code, WPARAM w, LPARAM l) {
 
         MAc action;
         action.type = A_MD;
+        action.hasPosition = true;
         action.x = p->pt.x;
         action.y = p->pt.y;
         action.delay = delay > 65535 ? 65535 : delay;
@@ -597,6 +633,7 @@ static LRESULT CALLBACK RecMsProc(int code, WPARAM w, LPARAM l) {
 
         MAc action;
         action.type = A_MU;
+        action.hasPosition = true;
         action.x = p->pt.x;
         action.y = p->pt.y;
         action.delay = delay > 65535 ? 65535 : delay;
@@ -619,12 +656,12 @@ static void DeltaThread() {
 bool Engine_Record() {
   if (g_state.load() != ST_IDLE)
     return false;
-  g_events.clear();
+  g_engineActivity = Engine_AcquireActivity();
+  if (!g_engineActivity)
+    return false;
   Engine_InitRawInput();
   HWND fg = GetForegroundWindow();
-  if (fg && fg != g_hwnd)
-    g_targetHwnd = fg;
-  memset(g_keysDown, 0, sizeof(g_keysDown));
+  g_targetHwnd = fg && fg != g_hwnd ? fg : nullptr;
   memset(g_recIgnore, 0, sizeof(g_recIgnore));
   for (int vk = 1; vk < 256; vk++) {
     if (GetAsyncKeyState(vk) & 0x8000)
@@ -635,11 +672,19 @@ bool Engine_Record() {
   g_lastMoveMs = NowMs();
   g_lastEventMs = NowMs();
   g_startTick = GetTickCount();
+  g_recordPathPoints = 0;
   g_stopPending = false;
   g_kbHook = SetWindowsHookExW(WH_KEYBOARD_LL, RecKbProc, g_hInst, 0);
   g_msHook = SetWindowsHookExW(WH_MOUSE_LL, RecMsProc, g_hInst, 0);
-  if (!g_kbHook && !g_msHook)
+  if (!g_kbHook || !g_msHook || !g_rawOk) {
+    if (g_kbHook) UnhookWindowsHookEx(g_kbHook);
+    if (g_msHook) UnhookWindowsHookEx(g_msHook);
+    g_kbHook = g_msHook = nullptr;
+    StopRawInput();
+    ReleaseActivity();
     return false;
+  }
+  g_events.clear();
   g_state = ST_REC;
   if (g_deltaTh.joinable())
     g_deltaTh.join();
@@ -652,7 +697,7 @@ bool Engine_RecordStop() {
   if (g_state.load() != ST_REC)
     return false;
   g_stopPending = true;
-  Sleep(50);
+  StopRawInput();
   if (g_kbHook) {
     UnhookWindowsHookEx(g_kbHook);
     g_kbHook = nullptr;
@@ -663,17 +708,17 @@ bool Engine_RecordStop() {
   }
   if (g_deltaTh.joinable())
     g_deltaTh.join();
-  FlushRawDeltas();
+  FlushRawDeltas(true);
   {
     MAc moveAction;
     moveAction.type = A_MOVE;
     moveAction.delay = 0;
     moveAction.relative = true;
-    if (TakePendingMoves(moveAction)) {
-      PushAct(moveAction);
-    }
+    if (g_events.size() < MAX_EVENTS && TakePendingMoves(moveAction))
+      g_events.push_back(std::move(moveAction));
   }
   TrimTail();
+  ReleaseActivity();
   g_state = ST_IDLE;
   g_mbLeft = g_mbRight = g_mbMid = g_mbX1 = g_mbX2 = false;
   StatusShow(L(L_ST_RECSTOP), 2500);
@@ -681,8 +726,8 @@ bool Engine_RecordStop() {
   return true;
 }
 
-static double DelayFactor() {
-  int s = g_cfg.speed;
+static double DelayFactor(const Config &config) {
+  int s = config.speed;
   if (s == -1)
     return 4.0;
   if (s == 0)
@@ -702,12 +747,13 @@ static double DelayFactor() {
   if (s >= 2 && s <= 100)
     return 1.0 / (double)s;
   if (s == 999)
-    return g_cfg.speedCustom > 0.0001 ? 1.0 / g_cfg.speedCustom : 1.0;
+    return config.speedCustom > 0.0001 ? 1.0 / config.speedCustom : 1.0;
   return 1.0;
 }
 
 static bool g_playBtnDown[5] = {false, false, false, false, false};
-static bool g_playModDown[3] = {false, false, false};
+struct HeldKey { DWORD flags; WORD scan; bool down; };
+static HeldKey g_playKeys[256]{};
 
 static bool BtnIsDown(int btn) {
   if (btn >= 0 && btn < 5)
@@ -715,83 +761,69 @@ static bool BtnIsDown(int btn) {
   return false;
 }
 
-static void BtnDown(int btn) {
-  if (btn >= 0 && btn < 5)
-    g_playBtnDown[btn] = true;
-  switch (btn) {
-  case 0:
-    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
-    break;
-  case 1:
-    mouse_event(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0);
-    break;
-  case 2:
-    mouse_event(MOUSEEVENTF_MIDDLEDOWN, 0, 0, 0, 0);
-    break;
-  case 3:
-    mouse_event(MOUSEEVENTF_XDOWN, 0, 0, XBUTTON1, 0);
-    break;
-  default:
-    mouse_event(MOUSEEVENTF_XDOWN, 0, 0, XBUTTON2, 0);
-    break;
-  }
+static bool Inject(INPUT &input) {
+  if (SendInput(1, &input, sizeof(input)) == 1)
+    return true;
+  g_inputFailed = true;
+  return false;
 }
 
-static void BtnUp(int btn) {
-  if (btn >= 0 && btn < 5)
-    g_playBtnDown[btn] = false;
-  switch (btn) {
-  case 0:
-    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
-    break;
-  case 1:
-    mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0);
-    break;
-  case 2:
-    mouse_event(MOUSEEVENTF_MIDDLEUP, 0, 0, 0, 0);
-    break;
-  case 3:
-    mouse_event(MOUSEEVENTF_XUP, 0, 0, XBUTTON1, 0);
-    break;
-  default:
-    mouse_event(MOUSEEVENTF_XUP, 0, 0, XBUTTON2, 0);
-    break;
-  }
+static bool InjectMouse(DWORD flags, LONG dx = 0, LONG dy = 0, DWORD data = 0) {
+  INPUT input{};
+  input.type = INPUT_MOUSE;
+  input.mi = {dx, dy, data, flags, 0, 0};
+  return Inject(input);
 }
 
-static void SendKey(BYTE vk, bool down, DWORD flags) {
-  if (vk == VK_CONTROL)
-    g_playModDown[0] = down;
-  else if (vk == VK_SHIFT)
-    g_playModDown[1] = down;
-  else if (vk == VK_MENU)
-    g_playModDown[2] = down;
-  BYTE scan = (BYTE)MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
-  keybd_event(vk, scan,
-              (flags & KEYEVENTF_EXTENDEDKEY) | (down ? 0 : KEYEVENTF_KEYUP),
-              0);
+static bool MoveCursor(LONG x, LONG y) {
+  if (SetCursorPos(x, y))
+    return true;
+  g_inputFailed = true;
+  return false;
+}
+
+static void SetButton(int btn, bool down) {
+  static constexpr DWORD press[] = {MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_RIGHTDOWN,
+      MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XDOWN};
+  static constexpr DWORD release[] = {MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTUP,
+      MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_XUP, MOUSEEVENTF_XUP};
+  if (btn < 0 || btn >= 5)
+    return;
+  DWORD data = btn == 3 ? XBUTTON1 : btn == 4 ? XBUTTON2 : 0;
+  if (InjectMouse(down ? press[btn] : release[btn], 0, 0, data))
+    g_playBtnDown[btn] = down;
+}
+
+static void SendKey(BYTE vk, bool down, DWORD flags, WORD scan) {
+  INPUT input{};
+  input.type = INPUT_KEYBOARD;
+  const bool physical = scan && vk != VK_PAUSE && vk != VK_SNAPSHOT;
+  input.ki.wVk = physical ? 0 : vk;
+  input.ki.wScan = physical ? scan : static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+  input.ki.dwFlags = flags | (down ? 0 : KEYEVENTF_KEYUP) |
+                     (physical ? KEYEVENTF_SCANCODE : 0);
+  if (Inject(input))
+    g_playKeys[vk] = {flags, scan, down};
 }
 
 static void ReleaseAll() {
-  for (int i = 0; i < 5; i++) {
+  for (int i = 0; i < 5; ++i)
     if (g_playBtnDown[i])
-      BtnUp(i);
-  }
-  if (g_playModDown[0])
-    SendKey(VK_CONTROL, false, 0);
-  if (g_playModDown[1])
-    SendKey(VK_SHIFT, false, 0);
-  if (g_playModDown[2])
-    SendKey(VK_MENU, false, 0);
+      SetButton(i, false);
+  for (int i = 1; i < 256; ++i)
+    if (g_playKeys[i].down)
+      SendKey(static_cast<BYTE>(i), false, g_playKeys[i].flags, g_playKeys[i].scan);
+  memset(g_playKeys, 0, sizeof(g_playKeys));
+  memset(g_playBtnDown, 0, sizeof(g_playBtnDown));
 }
 
 static LRESULT CALLBACK PlayMsProc(int code, WPARAM w, LPARAM l) {
   if (code >= 0 && g_state.load() == ST_PLAY) {
     MSLLHOOKSTRUCT *p = (MSLLHOOKSTRUCT *)l;
-    if (!(p->flags & LLMHF_INJECTED)) {
+    if (w == WM_MOUSEMOVE && !(p->flags & LLMHF_INJECTED)) {
       g_mouseMovedDuringPlay = true;
       PostMessageW(g_hwnd, WM_APP + 5, 0, 0);
-      if (g_cfg.panicMouseMove) {
+      if (g_playConfig.panicMouseMove) {
         g_playStop = true;
       }
     }
@@ -799,44 +831,40 @@ static LRESULT CALLBACK PlayMsProc(int code, WPARAM w, LPARAM l) {
   return CallNextHookEx(nullptr, code, w, l);
 }
 
-bool Engine_PanicKeyDown() {
-  if (g_cfg.panicPause && (GetAsyncKeyState(VK_PAUSE) & 0x8000))
+static bool PanicKeyDown(const Config &config) {
+  if (config.panicPause && (GetAsyncKeyState(VK_PAUSE) & 0x8000))
     return true;
-  if (g_cfg.panicScroll && (GetAsyncKeyState(VK_SCROLL) & 0x8000))
+  if (config.panicScroll && (GetAsyncKeyState(VK_SCROLL) & 0x8000))
     return true;
-  if (g_cfg.panicEsc && (GetAsyncKeyState(VK_ESCAPE) & 0x8000))
+  if (config.panicEsc && (GetAsyncKeyState(VK_ESCAPE) & 0x8000))
     return true;
-  for (int i = 0; i < g_cfg.panicKeyCount; i++) {
-    if (HotkeyDown(g_cfg.panicKeyMods[i], g_cfg.panicKeyVk[i]))
+  for (int i = 0; i < config.panicKeyCount; i++) {
+    if (HotkeyDown(config.panicKeyMods[i], config.panicKeyVk[i]))
       return true;
   }
   return false;
 }
 
+bool Engine_PanicKeyDown() { return PanicKeyDown(g_cfg); }
+
 static bool CheckPanic() {
-  if (g_playStop.load())
-    return true;
-  return Engine_PanicKeyDown();
+  return g_playStop.load() || g_inputFailed.load() || PanicKeyDown(g_playConfig);
 }
 
 static DWORD WINAPI PlayProc(LPVOID) {
-  int total = g_cfg.continuous ? INT_MAX : (g_cfg.loops < 1 ? 1 : g_cfg.loops);
-  double f = DelayFactor();
+  const auto &config = g_playConfig;
+  int total = config.continuous ? INT_MAX : (std::max)(1, config.loops);
+  double f = DelayFactor(config);
+  if (!PreciseSleepMs(g_startDelay))
+    goto done;
   for (int lp = 0; lp < total; lp++) {
     g_playLoop = lp;
     double base = NowMs();
     double due = 0.0;
     auto waitDue = [&]() {
       double remain = base + due * f - NowMs();
-      if (remain > 0.0 && f > 0.0)
-        PreciseSleepMs(remain);
+      return remain > 0.0 && f > 0.0 ? PreciseSleepMs(remain) : !CheckPanic();
     };
-    for (const MAc &a : g_events) {
-      if (a.x != 0 || a.y != 0) {
-        SetCursorPos(a.x, a.y);
-        break;
-      }
-    }
     for (const MAc &a : g_events) {
       if (CheckPanic())
         goto done;
@@ -846,67 +874,68 @@ static DWORD WINAPI PlayProc(LPVOID) {
           break;
         if (a.delay > 0) {
           due += a.delay;
-          waitDue();
+          if (!waitDue()) goto done;
         }
-        if (a.x != 0 || a.y != 0) {
-          SetCursorPos(a.x, a.y);
+        if (a.hasPosition) {
+          if (!MoveCursor(a.x, a.y)) goto done;
         }
         if (a.mDown && !BtnIsDown(a.btn)) {
-          BtnDown(a.btn);
+          SetButton(a.btn, true);
         }
         for (size_t i = 0; i < a.path.size(); i++) {
           if (CheckPanic())
             goto done;
           WORD sd = i < a.pdelays.size() ? a.pdelays[i] : 15;
           due += sd;
-          waitDue();
+          if (!waitDue()) goto done;
           SHORT dx = (SHORT)a.path[i].first;
           SHORT dy = (SHORT)a.path[i].second;
-          mouse_event(MOUSEEVENTF_MOVE, (DWORD)(int16_t)dx, (DWORD)(int16_t)dy,
-                      0, 0);
+          if (!(a.relative ? InjectMouse(MOUSEEVENTF_MOVE, dx, dy) : MoveCursor(dx, dy)))
+            goto done;
         }
         if (a.mUp && BtnIsDown(a.btn)) {
           due += 10;
-          waitDue();
-          BtnUp(a.btn);
+          if (!waitDue()) goto done;
+          SetButton(a.btn, false);
         }
         break;
       }
       case A_MD:
         due += a.delay;
-        waitDue();
-        if (a.x != 0 || a.y != 0)
-          SetCursorPos(a.x, a.y);
-        BtnDown(a.btn);
+        if (!waitDue()) goto done;
+        if (a.hasPosition)
+          if (!MoveCursor(a.x, a.y)) goto done;
+        SetButton(a.btn, true);
         break;
       case A_MU:
         due += a.delay;
-        waitDue();
-        if (a.x != 0 || a.y != 0)
-          SetCursorPos(a.x, a.y);
-        BtnUp(a.btn);
+        if (!waitDue()) goto done;
+        if (a.hasPosition)
+          if (!MoveCursor(a.x, a.y)) goto done;
+        SetButton(a.btn, false);
         break;
       case A_KD:
         due += a.delay;
-        waitDue();
-        SendKey(a.vk, true, a.flags);
+        if (!waitDue()) goto done;
+        SendKey(a.vk, true, a.flags, a.scan);
         break;
       case A_KU:
         due += a.delay;
-        waitDue();
-        SendKey(a.vk, false, a.flags);
+        if (!waitDue()) goto done;
+        SendKey(a.vk, false, a.flags, a.scan);
         break;
       case A_WH:
         due += a.delay;
-        waitDue();
-        if (a.x != 0 || a.y != 0)
-          SetCursorPos(a.x, a.y);
-        mouse_event(MOUSEEVENTF_WHEEL, 0, 0, (DWORD)(int)a.wheel, 0);
+        if (!waitDue()) goto done;
+        if (a.hasPosition)
+          if (!MoveCursor(a.x, a.y)) goto done;
+        InjectMouse(a.horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL,
+                    0, 0, static_cast<DWORD>(a.wheel));
         break;
       }
     }
-    if (lp + 1 < total && g_cfg.loopDelay > 0) {
-      double end = NowMs() + g_cfg.loopDelay;
+    if (lp + 1 < total && config.loopDelay > 0) {
+      double end = NowMs() + config.loopDelay;
       while (NowMs() < end) {
         if (CheckPanic())
           goto done;
@@ -922,29 +951,28 @@ static DWORD WINAPI PlayProc(LPVOID) {
   }
 done:
   ReleaseAll();
-  g_playStopped = g_playStop.load() || CheckPanic();
-  if (g_playMsHook) {
-    UnhookWindowsHookEx(g_playMsHook);
-    g_playMsHook = nullptr;
-  }
+  g_playStopped = CheckPanic();
+  ReleaseActivity();
   g_state = ST_IDLE;
-  PostMessageW(g_hwnd, WM_APP + 3, 0, 0);
+  if (g_hwnd) PostMessageW(g_hwnd, WM_APP + 3, 0, 0);
   return 0;
 }
 
-bool Engine_Play() {
+static bool StartPlayback(bool headless, DWORD delay, HANDLE activity = nullptr) {
   if (g_state.load() != ST_IDLE)
     return false;
   if (g_events.empty()) {
     StatusShow(L(L_ST_NOTHING), 2500);
     return false;
   }
-  if (g_playThread) {
-    WaitForSingleObject(g_playThread, 3000);
-    CloseHandle(g_playThread);
-    g_playThread = nullptr;
-  }
-  if (g_targetHwnd && IsWindow(g_targetHwnd) && g_targetHwnd != g_hwnd)
+  Engine_Shutdown();
+  g_engineActivity = activity ? activity : Engine_AcquireActivity();
+  if (!g_engineActivity)
+    return false;
+  g_playConfig = g_cfg;
+  g_startDelay = delay;
+  g_inputFailed = false;
+  if (!headless && g_targetHwnd && IsWindow(g_targetHwnd) && g_targetHwnd != g_hwnd)
     SetForegroundWindow(g_targetHwnd);
   g_playStop = false;
   g_playStopped = false;
@@ -952,18 +980,63 @@ bool Engine_Play() {
   g_playLoop = 0;
   g_state = ST_PLAY;
   g_startTick = GetTickCount();
-  g_playMsHook = SetWindowsHookExW(WH_MOUSE_LL, PlayMsProc, g_hInst, 0);
+  if (!headless || g_playConfig.panicMouseMove)
+    g_playMsHook = SetWindowsHookExW(WH_MOUSE_LL, PlayMsProc, g_hInst, 0);
+  if (g_playConfig.panicMouseMove && !g_playMsHook) {
+    ReleaseActivity();
+    g_state = ST_IDLE;
+    return false;
+  }
   g_playThread = CreateThread(nullptr, 0, PlayProc, nullptr, 0, nullptr);
   if (!g_playThread) {
     if (g_playMsHook) {
       UnhookWindowsHookEx(g_playMsHook);
       g_playMsHook = nullptr;
     }
+    ReleaseActivity();
     g_state = ST_IDLE;
     return false;
   }
-  InvalidateRect(g_hwnd, nullptr, FALSE);
+  if (g_hwnd)
+    InvalidateRect(g_hwnd, nullptr, FALSE);
   return true;
+}
+
+bool Engine_Play() {
+  if (!g_cfg.panicPause && !g_cfg.panicScroll && !g_cfg.panicEsc &&
+      !g_cfg.panicKeyCount && !g_cfg.panicMouseMove)
+    return false;
+  return StartPlayback(false, 0);
+}
+
+int Engine_PlayOnce(DWORD delay) {
+  HANDLE activity = Engine_AcquireActivity();
+  if (!activity)
+    return 4;
+  constexpr int hotkey = 1;
+  if (!RegisterHotKey(nullptr, hotkey, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_ESCAPE)) {
+    CloseHandle(activity);
+    return 8;
+  }
+
+  int result = 6;
+  if (StartPlayback(true, delay, activity)) {
+    while (g_state.load() == ST_PLAY) {
+      MSG message;
+      while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+        if (message.message == WM_QUIT ||
+            (message.message == WM_HOTKEY && message.wParam == hotkey))
+          Engine_PlayStop();
+        else
+          DispatchMessageW(&message);
+      }
+      MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
+    }
+    Engine_Shutdown();
+    result = g_inputFailed.load() ? 6 : g_playStopped.load() ? 7 : 0;
+  }
+  UnregisterHotKey(nullptr, hotkey);
+  return result;
 }
 
 void Engine_PlayStop() {
@@ -998,11 +1071,11 @@ static double LoopDurationMs() {
 }
 
 static double PlaybackDurationMs() {
-  if (g_cfg.continuous)
+  if (g_playConfig.continuous)
     return -1.0;
-  int loops = g_cfg.loops < 1 ? 1 : g_cfg.loops;
-  double loopMs = LoopDurationMs() * DelayFactor();
-  return loopMs * (double)loops + (double)g_cfg.loopDelay * (double)(loops - 1);
+  int loops = (std::max)(1, g_playConfig.loops);
+  double loopMs = LoopDurationMs() * DelayFactor(g_playConfig);
+  return loopMs * (double)loops + (double)g_playConfig.loopDelay * (double)(loops - 1);
 }
 
 double Engine_PlayProgress() {
@@ -1021,7 +1094,7 @@ double Engine_PlayProgress() {
 }
 
 double Engine_PlayEtaMs() {
-  if (g_state.load() != ST_PLAY || g_cfg.continuous)
+  if (g_state.load() != ST_PLAY || g_playConfig.continuous)
     return -1.0;
   double total = PlaybackDurationMs();
   if (total <= 0.0)
@@ -1031,21 +1104,20 @@ double Engine_PlayEtaMs() {
   return remain > 0.0 ? remain : 0.0;
 }
 
+bool Engine_InputFailed() { return g_inputFailed.load(); }
+
 void Engine_Shutdown() {
   if (g_state.load() == ST_REC)
     Engine_RecordStop();
-  if (g_state.load() == ST_PLAY) {
-    Engine_PlayStop();
-    if (g_playThread) {
-      WaitForSingleObject(g_playThread, 3000);
-      CloseHandle(g_playThread);
-      g_playThread = nullptr;
-    }
-    if (g_playMsHook) {
-      UnhookWindowsHookEx(g_playMsHook);
-      g_playMsHook = nullptr;
-    }
-    g_state = ST_IDLE;
+  Engine_PlayStop();
+  if (g_playThread) {
+    WaitForSingleObject(g_playThread, INFINITE);
+    CloseHandle(g_playThread);
+    g_playThread = nullptr;
+  }
+  if (g_playMsHook) {
+    UnhookWindowsHookEx(g_playMsHook);
+    g_playMsHook = nullptr;
   }
 }
 
@@ -1110,8 +1182,8 @@ bool Engine_ToJson(std::string &outJson) {
     switch (a.type) {
     case A_KD:
     case A_KU:
-      sprintf_s(b, "{\"t\":%lu,\"e\":\"%s\",\"vk\":%u,\"ext\":%u}%s", a.delay,
-                AName(a.type), a.vk, a.flags ? 1 : 0, tail.c_str());
+      sprintf_s(b, "{\"t\":%lu,\"e\":\"%s\",\"vk\":%u,\"ext\":%u,\"sc\":%u}%s", a.delay,
+                AName(a.type), a.vk, a.flags ? 1u : 0u, static_cast<unsigned>(a.scan), tail.c_str());
       s += b;
       break;
     case A_MD:
@@ -1121,13 +1193,23 @@ bool Engine_ToJson(std::string &outJson) {
       s += b;
       break;
     case A_WH:
-      sprintf_s(b, "{\"t\":%lu,\"e\":\"wh\",\"d\":%d}%s", a.delay, (int)a.wheel,
-                tail.c_str());
+      if (a.hasPosition)
+        sprintf_s(b, "{\"t\":%lu,\"e\":\"wh\",\"d\":%d,\"h\":%u,\"x\":%ld,\"y\":%ld}%s",
+                  a.delay, (int)a.wheel, a.horizontal ? 1u : 0u, a.x, a.y, tail.c_str());
+      else
+        sprintf_s(b, "{\"t\":%lu,\"e\":\"wh\",\"d\":%d,\"h\":%u}%s",
+                  a.delay, (int)a.wheel, a.horizontal ? 1u : 0u, tail.c_str());
       s += b;
       break;
     default: {
-      sprintf_s(b, "{\"t\":%lu,\"e\":\"mv\",\"rel\":%u,\"p\":[", a.delay,
-                a.relative ? 1u : 0u);
+      sprintf_s(b, "{\"t\":%lu,\"e\":\"mv\",\"rel\":%u,\"b\":%u,\"down\":%u,\"up\":%u",
+                a.delay, a.relative ? 1u : 0u, a.btn, a.mDown ? 1u : 0u, a.mUp ? 1u : 0u);
+      s += b;
+      if (a.hasPosition) {
+        sprintf_s(b, ",\"x\":%ld,\"y\":%ld", a.x, a.y);
+        s += b;
+      }
+      strcpy_s(b, ",\"p\":[");
       s += b;
       for (size_t k = 0; k < a.path.size(); k++) {
         sprintf_s(b, "[%u,%u,%u]%s", a.path[k].first, a.path[k].second,
@@ -1154,13 +1236,22 @@ bool Engine_Save(const wchar_t *path) {
 }
 
 bool Engine_FromJson(const std::string &bytes) {
+  if (g_state.load() != ST_IDLE || bytes.size() > 32u * 1024 * 1024)
+    return false;
   std::wstring src = json::ToWide(bytes);
   json::Js j{src.c_str(), src.c_str() + src.size()};
-  if (!json::Eat(j, L'{'))
+  if (j.p != j.e && *j.p == 0xFEFF) ++j.p;
+  auto syntax = j;
+  if (!json::SkipVal(syntax)) return false;
+  json::Ws(syntax);
+  if (syntax.p != syntax.e || !json::Eat(j, L'{'))
     return false;
   std::vector<MAc> tmp;
   int newSpeed = -10, newLoops = -1, newCont = -1;
   int onty = 0;
+  bool hasEvents = false;
+  double customSpeed = g_cfg.speedCustom;
+  size_t pathPoints = 0;
   for (;;) {
     json::Ws(j);
     if (json::Eat(j, L'}'))
@@ -1172,6 +1263,7 @@ bool Engine_FromJson(const std::string &bytes) {
       double v;
       if (!json::Num(j, v))
         return false;
+      if (v != 1 && v != 2) return false;
       onty = (int)v;
     } else if (key == L"speed") {
       double v;
@@ -1196,20 +1288,23 @@ bool Engine_FromJson(const std::string &bytes) {
         newSpeed = (int)v;
       else {
         newSpeed = 999;
-        g_cfg.speedCustom = v < 0.01 ? 0.01 : (v > 1000.0 ? 1000.0 : v);
+        if (v < 0.01 || v > 1000.0) return false;
+        customSpeed = v;
       }
     } else if (key == L"loops") {
       double v;
       if (!json::Num(j, v))
         return false;
-      int n = (int)(v + 0.5);
-      newLoops = n < 1 ? 1 : (n > 99999 ? 99999 : n);
+      if (v < 1 || v > 99999 || std::trunc(v) != v) return false;
+      newLoops = (int)v;
     } else if (key == L"continuous") {
       bool b;
       if (!json::Bool(j, b))
         return false;
       newCont = b ? 1 : 0;
     } else if (key == L"events") {
+      if (hasEvents) return false;
+      hasEvents = true;
       json::Ws(j);
       if (!json::Eat(j, L'['))
         return false;
@@ -1221,7 +1316,9 @@ bool Engine_FromJson(const std::string &bytes) {
         if (!json::Eat(j, L'{'))
           return false;
         MAc a;
-        bool isRel = false, hasP = false;
+        a.type = -1;
+        bool hasX = false, hasY = false, hasWheel = false;
+        bool isRel = true, hasP = false, hasButton = false;
         std::vector<std::pair<WORD, WORD>> pts;
         std::vector<WORD> dls;
         for (;;) {
@@ -1235,7 +1332,8 @@ bool Engine_FromJson(const std::string &bytes) {
             double v;
             if (!json::Num(j, v))
               return false;
-            a.delay = v < 0 ? 0 : (DWORD)v;
+            if (v < 0 || v > MAXDWORD || std::trunc(v) != v) return false;
+            a.delay = (DWORD)v;
           } else if (ek == L"e") {
             std::wstring v;
             if (!json::Str(j, v))
@@ -1266,40 +1364,58 @@ bool Engine_FromJson(const std::string &bytes) {
             double v;
             if (!json::Num(j, v))
               return false;
-            a.vk = (BYTE)(int)v;
+            if (v < 1 || v > 254 || std::trunc(v) != v) return false;
+            a.vk = (BYTE)v;
           } else if (ek == L"ext" || ek == L"sc" || ek == L"flags") {
             double v;
             if (!json::Num(j, v))
               return false;
-            if (ek == L"ext" || ek == L"flags")
-              a.flags = (int)v ? KEYEVENTF_EXTENDEDKEY : 0;
+            if (ek == L"sc") {
+              if (v < 0 || v > 255 || std::trunc(v) != v) return false;
+              a.scan = static_cast<WORD>(v);
+            } else
+              a.flags = v != 0 ? KEYEVENTF_EXTENDEDKEY : 0;
           } else if (ek == L"b" || ek == L"btn") {
             double v;
             if (!json::Num(j, v))
               return false;
-            a.btn = (BYTE)(int)v;
+            if (v < 0 || v > 4 || std::trunc(v) != v) return false;
+            a.btn = (BYTE)v;
+            hasButton = true;
           } else if (ek == L"d" || ek == L"wheel") {
             double v;
             if (!json::Num(j, v))
               return false;
-            a.wheel = (SHORT)(int)v;
+            if (v < -32768 || v > 32767 || std::trunc(v) != v) return false;
+            a.wheel = (SHORT)v;
+            hasWheel = true;
+          } else if (ek == L"h" || ek == L"down" || ek == L"up") {
+            double v;
+            if (!json::Num(j, v) || (v != 0 && v != 1)) return false;
+            if (ek == L"h") a.horizontal = v != 0;
+            else if (ek == L"down") a.mDown = v != 0;
+            else a.mUp = v != 0;
           } else if (ek == L"x") {
             double v;
             if (!json::Num(j, v))
               return false;
+            if (v < LONG_MIN || v > LONG_MAX || std::trunc(v) != v) return false;
             a.x = (LONG)v;
+            hasX = true;
           } else if (ek == L"y") {
             double v;
             if (!json::Num(j, v))
               return false;
+            if (v < LONG_MIN || v > LONG_MAX || std::trunc(v) != v) return false;
             a.y = (LONG)v;
+            hasY = true;
           } else if (ek == L"rel") {
             bool b = false;
             double v = 0;
             if (json::Bool(j, b))
               isRel = b;
             else if (json::Num(j, v))
-              isRel = ((int)v != 0);
+              isRel = v != 0;
             else
               return false;
             hasP = true;
@@ -1331,6 +1447,9 @@ bool Engine_FromJson(const std::string &bytes) {
               json::Ws(j);
               if (!json::Eat(j, L']'))
                 return false;
+              auto word = [](double v, int low) { return v >= low && v <= 65535 && std::trunc(v) == v; };
+              if (++pathPoints > MAX_PATH_POINTS || !word(a0, -32768) || !word(a1, -32768) || !word(a2, 0))
+                return false;
               pts.push_back({(WORD)(int)a0, (WORD)(int)a1});
               dls.push_back((WORD)(int)a2);
               if (!json::Eat(j, L',')) {
@@ -1352,7 +1471,8 @@ bool Engine_FromJson(const std::string &bytes) {
               double d = 15;
               if (!json::Num(j, d))
                 return false;
-              dls.push_back((WORD)(int)d);
+              if (dls.size() >= MAX_PATH_POINTS || d < 0 || d > 65535 || std::trunc(d) != d) return false;
+              dls.push_back((WORD)d);
               if (!json::Eat(j, L',')) {
                 json::Ws(j);
                 if (!json::Eat(j, L']'))
@@ -1371,13 +1491,20 @@ bool Engine_FromJson(const std::string &bytes) {
             break;
           }
         }
+        if (a.type < 0 || (a.type == A_WH && !hasWheel) || hasX != hasY ||
+            ((a.type == A_MD || a.type == A_MU) && !hasButton))
+          return false;
+        a.hasPosition = hasX;
         if (a.type == A_MOVE && hasP && pts.empty()) {
           if (a.x || a.y || isRel) {
+            if (++pathPoints > MAX_PATH_POINTS || a.x < -32768 || a.x > 32767 ||
+                a.y < -32768 || a.y > 32767 || a.delay > 65535) return false;
             pts.push_back({(WORD)(SHORT)a.x, (WORD)(SHORT)a.y});
             dls.push_back((WORD)(std::max)(a.delay, (DWORD)1));
             a.delay = 0;
             a.x = 0;
             a.y = 0;
+            a.hasPosition = false;
           }
         }
         if (a.type == A_MOVE) {
@@ -1388,14 +1515,15 @@ bool Engine_FromJson(const std::string &bytes) {
           a.path.swap(pts);
           a.pdelays.swap(dls);
           if (a.path.empty())
-            continue;
+            return false;
         }
         if (a.type == A_KD || a.type == A_KU) {
           if (!a.vk)
             return false;
         }
-        if (tmp.size() < MAX_EVENTS)
-          tmp.push_back(a);
+        if (tmp.size() >= MAX_EVENTS)
+          return false;
+        tmp.push_back(std::move(a));
         if (!json::Eat(j, L',')) {
           json::Ws(j);
           if (!json::Eat(j, L']'))
@@ -1414,10 +1542,13 @@ bool Engine_FromJson(const std::string &bytes) {
       break;
     }
   }
-  if (onty != 1 && onty != 2 && tmp.empty())
+  json::Ws(j);
+  if (onty == 0 || !hasEvents || j.p != j.e)
     return false;
-  if (newSpeed >= -5)
+  if (newSpeed >= -5) {
     g_cfg.speed = newSpeed;
+    g_cfg.speedCustom = customSpeed;
+  }
   if (newLoops >= 0)
     g_cfg.loops = newLoops;
   if (newCont >= 0)

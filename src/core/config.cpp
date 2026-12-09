@@ -13,13 +13,17 @@ HWND g_hwnd = nullptr;
 HINSTANCE g_hInst = nullptr;
 
 static std::wstring IniPath() {
-  wchar_t p[MAX_PATH];
-  GetModuleFileNameW(nullptr, p, MAX_PATH);
-  wchar_t *s = wcsrchr(p, L'\\');
-  if (s)
-    *(s + 1) = 0;
-  lstrcatW(p, L"OntyTask.ini");
-  return p;
+  std::wstring path(32768, L'\0');
+  DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+  if (!length || length >= path.size())
+    return {};
+  path.resize(length);
+  size_t slash = path.find_last_of(L'\\');
+  if (slash == std::wstring::npos)
+    return {};
+  path.resize(slash + 1);
+  path += L"OntyTask.ini";
+  return path;
 }
 
 std::vector<std::wstring> g_recentFiles;
@@ -156,8 +160,6 @@ void ConfigLoad() {
     g_cfg.panicKeyVk[g_cfg.panicKeyCount] = vk;
     g_cfg.panicKeyCount++;
   }
-  g_cfg.autoupdate =
-      GetPrivateProfileIntW(L"OntyTask", L"autoupdate", 1, ini.c_str());
   g_cfg.trayIcon =
       GetPrivateProfileIntW(L"OntyTask", L"tray_icon", 0, ini.c_str());
   if (g_cfg.trayIcon < 0 || g_cfg.trayIcon > 2)
@@ -312,6 +314,8 @@ void ConfigLoad() {
 
 void ConfigSave() {
   std::wstring ini = IniPath();
+  if (ini.empty())
+    return;
   wchar_t b[32];
   auto w = [&](const wchar_t *k, int v) {
     swprintf_s(b, L"%d", v);
@@ -356,7 +360,6 @@ void ConfigSave() {
       WritePrivateProfileStringW(L"OntyTask", kv, nullptr, ini.c_str());
     }
   }
-  w(L"autoupdate", g_cfg.autoupdate);
   w(L"tray_icon", g_cfg.trayIcon);
   w(L"tray_enable", g_cfg.trayEnable);
   w(L"opacity", g_cfg.opacity);
@@ -392,109 +395,4 @@ void ConfigSave() {
     WritePrivateProfileStringW(L"Recent", rk, g_recentFiles[i].c_str(),
                                ini.c_str());
   }
-}
-
-bool IsFileAssociationRegistered() {
-  HKEY k = nullptr;
-  if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\.onty", 0, KEY_READ,
-                    &k) != ERROR_SUCCESS)
-    return false;
-  wchar_t val[128] = L"";
-  DWORD sz = sizeof(val);
-  LSTATUS st = RegQueryValueExW(k, nullptr, nullptr, nullptr, (LPBYTE)val, &sz);
-  RegCloseKey(k);
-  return (st == ERROR_SUCCESS && wcscmp(val, L"OntyTask.Macro") == 0);
-}
-
-bool RegisterFileAssociation(bool enable) {
-  wchar_t exe[MAX_PATH];
-  GetModuleFileNameW(nullptr, exe, MAX_PATH);
-
-  wchar_t localApp[MAX_PATH];
-  if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCALAPPDATA, nullptr, 0,
-                                 localApp))) {
-    std::wstring installedExe =
-        std::wstring(localApp) + L"\\OntyTask\\OntyTask.exe";
-    DWORD attr = GetFileAttributesW(installedExe.c_str());
-    if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
-      lstrcpynW(exe, installedExe.c_str(), MAX_PATH);
-    }
-  }
-
-  const wchar_t *exeName = wcsrchr(exe, L'\\');
-  exeName = exeName ? exeName + 1 : L"OntyTask.exe";
-
-  if (enable) {
-    HKEY kExt = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\.onty", 0,
-                        nullptr, 0, KEY_WRITE, nullptr, &kExt,
-                        nullptr) == ERROR_SUCCESS) {
-      const wchar_t progId[] = L"OntyTask.Macro";
-      RegSetValueExW(kExt, nullptr, 0, REG_SZ, (const BYTE *)progId,
-                     (DWORD)((wcslen(progId) + 1) * sizeof(wchar_t)));
-      RegCloseKey(kExt);
-    }
-
-    HKEY kOw = nullptr;
-    if (RegCreateKeyExW(
-            HKEY_CURRENT_USER, L"Software\\Classes\\.onty\\OpenWithProgids", 0,
-            nullptr, 0, KEY_WRITE, nullptr, &kOw, nullptr) == ERROR_SUCCESS) {
-      const wchar_t dummy[] = L"";
-      RegSetValueExW(kOw, L"OntyTask.Macro", 0, REG_SZ, (const BYTE *)dummy,
-                     (DWORD)(sizeof(wchar_t)));
-      RegCloseKey(kOw);
-    }
-
-    HKEY kProg = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\OntyTask.Macro",
-                        0, nullptr, 0, KEY_WRITE, nullptr, &kProg,
-                        nullptr) == ERROR_SUCCESS) {
-      const wchar_t desc[] = L"OntyTask Macro File";
-      RegSetValueExW(kProg, nullptr, 0, REG_SZ, (const BYTE *)desc,
-                     (DWORD)((wcslen(desc) + 1) * sizeof(wchar_t)));
-      RegCloseKey(kProg);
-    }
-
-    HKEY kIcon = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER,
-                        L"Software\\Classes\\OntyTask.Macro\\DefaultIcon", 0,
-                        nullptr, 0, KEY_WRITE, nullptr, &kIcon,
-                        nullptr) == ERROR_SUCCESS) {
-      std::wstring iconStr = std::wstring(L"\"") + exe + L"\",0";
-      RegSetValueExW(kIcon, nullptr, 0, REG_SZ, (const BYTE *)iconStr.c_str(),
-                     (DWORD)((iconStr.size() + 1) * sizeof(wchar_t)));
-      RegCloseKey(kIcon);
-    }
-
-    HKEY kCmd = nullptr;
-    if (RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            L"Software\\Classes\\OntyTask.Macro\\shell\\open\\command", 0,
-            nullptr, 0, KEY_WRITE, nullptr, &kCmd, nullptr) == ERROR_SUCCESS) {
-      std::wstring cmdStr = std::wstring(L"\"") + exe + L"\" \"%1\"";
-      RegSetValueExW(kCmd, nullptr, 0, REG_SZ, (const BYTE *)cmdStr.c_str(),
-                     (DWORD)((cmdStr.size() + 1) * sizeof(wchar_t)));
-      RegCloseKey(kCmd);
-    }
-
-    std::wstring appCmdKey =
-        std::wstring(L"Software\\Classes\\Applications\\") + exeName +
-        L"\\shell\\open\\command";
-    HKEY kApp = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, appCmdKey.c_str(), 0, nullptr, 0,
-                        KEY_WRITE, nullptr, &kApp, nullptr) == ERROR_SUCCESS) {
-      std::wstring cmdStr = std::wstring(L"\"") + exe + L"\" \"%1\"";
-      RegSetValueExW(kApp, nullptr, 0, REG_SZ, (const BYTE *)cmdStr.c_str(),
-                     (DWORD)((cmdStr.size() + 1) * sizeof(wchar_t)));
-      RegCloseKey(kApp);
-    }
-  } else {
-    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\.onty");
-    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\OntyTask.Macro");
-    std::wstring appKey =
-        std::wstring(L"Software\\Classes\\Applications\\") + exeName;
-    RegDeleteTreeW(HKEY_CURRENT_USER, appKey.c_str());
-  }
-  SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
-  return true;
 }

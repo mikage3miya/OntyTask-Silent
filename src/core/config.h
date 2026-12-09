@@ -12,7 +12,7 @@ struct Config {
   int recordCountdown;
   int playCountdown;
   int recordMods, recordVk, playMods, playVk;
-  int theme, lang, statusbarTop, autoupdate, trayIcon, uiIcon;
+  int theme, lang, statusbarTop, trayIcon, uiIcon;
   std::wstring themeFile;
   int accent;
   int trayEnable;
@@ -45,5 +45,3 @@ void ConfigLoad();
 void ConfigSave();
 void RecentAdd(const std::wstring &path);
 void RecentClear();
-bool IsFileAssociationRegistered();
-bool RegisterFileAssociation(bool enable);

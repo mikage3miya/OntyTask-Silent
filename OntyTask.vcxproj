@@ -57,7 +57,7 @@
       <GenerateDebugInformation>false</GenerateDebugInformation>
       <SetChecksum>false</SetChecksum>
       <LargeAddressAware>true</LargeAddressAware>
-      <AdditionalDependencies>gdiplus.lib;wininet.lib;comdlg32.lib;comctl32.lib;uxtheme.lib;shell32.lib;user32.lib;gdi32.lib;winmm.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>gdiplus.lib;comdlg32.lib;comctl32.lib;uxtheme.lib;shell32.lib;user32.lib;gdi32.lib;winmm.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <Manifest>
       <AdditionalManifestFiles>$(ProjectDir)src\app.manifest;%(AdditionalManifestFiles)</AdditionalManifestFiles>
