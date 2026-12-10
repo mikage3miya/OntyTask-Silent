@@ -12,6 +12,7 @@
 #include <thread>
 
 std::vector<MAc> g_events;
+bool g_currentCursor = false;
 std::atomic<int> g_state{ST_IDLE};
 std::atomic<int> g_playLoop{0};
 std::atomic<bool> g_playStopped{false};
@@ -22,6 +23,7 @@ static std::atomic<bool> g_playStop{false};
 static std::atomic<bool> g_inputFailed{false};
 static HANDLE g_engineActivity = nullptr;
 static Config g_playConfig;
+static bool g_playAtCurrentCursor = false;
 static DWORD g_startDelay = 0;
 static bool CheckPanic();
 
@@ -685,6 +687,7 @@ bool Engine_Record() {
     return false;
   }
   g_events.clear();
+  g_currentCursor = false;
   g_state = ST_REC;
   if (g_deltaTh.joinable())
     g_deltaTh.join();
@@ -876,7 +879,7 @@ static DWORD WINAPI PlayProc(LPVOID) {
           due += a.delay;
           if (!waitDue()) goto done;
         }
-        if (a.hasPosition) {
+        if (!g_playAtCurrentCursor && a.hasPosition) {
           if (!MoveCursor(a.x, a.y)) goto done;
         }
         if (a.mDown && !BtnIsDown(a.btn)) {
@@ -888,6 +891,8 @@ static DWORD WINAPI PlayProc(LPVOID) {
           WORD sd = i < a.pdelays.size() ? a.pdelays[i] : 15;
           due += sd;
           if (!waitDue()) goto done;
+          if (g_playAtCurrentCursor)
+            continue;
           SHORT dx = (SHORT)a.path[i].first;
           SHORT dy = (SHORT)a.path[i].second;
           if (!(a.relative ? InjectMouse(MOUSEEVENTF_MOVE, dx, dy) : MoveCursor(dx, dy)))
@@ -903,14 +908,14 @@ static DWORD WINAPI PlayProc(LPVOID) {
       case A_MD:
         due += a.delay;
         if (!waitDue()) goto done;
-        if (a.hasPosition)
+        if (!g_playAtCurrentCursor && a.hasPosition)
           if (!MoveCursor(a.x, a.y)) goto done;
         SetButton(a.btn, true);
         break;
       case A_MU:
         due += a.delay;
         if (!waitDue()) goto done;
-        if (a.hasPosition)
+        if (!g_playAtCurrentCursor && a.hasPosition)
           if (!MoveCursor(a.x, a.y)) goto done;
         SetButton(a.btn, false);
         break;
@@ -927,7 +932,7 @@ static DWORD WINAPI PlayProc(LPVOID) {
       case A_WH:
         due += a.delay;
         if (!waitDue()) goto done;
-        if (a.hasPosition)
+        if (!g_playAtCurrentCursor && a.hasPosition)
           if (!MoveCursor(a.x, a.y)) goto done;
         InjectMouse(a.horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL,
                     0, 0, static_cast<DWORD>(a.wheel));
@@ -970,9 +975,11 @@ static bool StartPlayback(bool headless, DWORD delay, HANDLE activity = nullptr)
   if (!g_engineActivity)
     return false;
   g_playConfig = g_cfg;
+  g_playAtCurrentCursor = g_currentCursor;
   g_startDelay = delay;
   g_inputFailed = false;
-  if (!headless && g_targetHwnd && IsWindow(g_targetHwnd) && g_targetHwnd != g_hwnd)
+  if (!headless && !g_playAtCurrentCursor && g_targetHwnd &&
+      IsWindow(g_targetHwnd) && g_targetHwnd != g_hwnd)
     SetForegroundWindow(g_targetHwnd);
   g_playStop = false;
   g_playStopped = false;
@@ -1138,7 +1145,7 @@ static const char *AName(int t) {
   }
 }
 
-bool Engine_ToJson(std::string &outJson) {
+bool Engine_ToJson(std::string &outJson, bool pretty) {
   if (g_events.empty())
     return false;
   double spv = 1.0;
@@ -1163,7 +1170,12 @@ bool Engine_ToJson(std::string &outJson) {
   else if (g_cfg.speed == 999)
     spv = g_cfg.speedCustom;
   char num[32];
-  std::string s = "{\"onty\":1,\"speed\":";
+  const char *fieldBreak = pretty ? "\r\n  " : "";
+  std::string s = "{";
+  s += fieldBreak;
+  s += "\"onty\":1,";
+  s += fieldBreak;
+  s += "\"speed\":";
   if (spv == (double)(int)spv) {
     sprintf_s(num, "%d", (int)spv);
     s += num;
@@ -1172,12 +1184,17 @@ bool Engine_ToJson(std::string &outJson) {
     s += num;
   }
   sprintf_s(num, "%d", g_cfg.loops);
-  s += ",\"loops\":" + std::string(num) +
-       ",\"continuous\":" + (g_cfg.continuous ? "true" : "false") +
-       ",\"events\":[";
+  s += std::string(",") + fieldBreak + "\"loops\":" + num;
+  s += std::string(",") + fieldBreak + "\"continuous\":" +
+       (g_cfg.continuous ? "true" : "false");
+  if (g_currentCursor)
+    s += std::string(",") + fieldBreak + "\"currentCursor\":true";
+  s += std::string(",") + fieldBreak + "\"events\":[";
   char b[192];
   for (size_t i = 0; i < g_events.size(); i++) {
     const MAc &a = g_events[i];
+    if (pretty)
+      s += "\r\n    ";
     std::string tail = i + 1 < g_events.size() ? "," : "";
     switch (a.type) {
     case A_KD:
@@ -1188,8 +1205,12 @@ bool Engine_ToJson(std::string &outJson) {
       break;
     case A_MD:
     case A_MU:
-      sprintf_s(b, "{\"t\":%lu,\"e\":\"%s\",\"b\":%u,\"x\":%ld,\"y\":%ld}%s",
-                a.delay, AName(a.type), a.btn, a.x, a.y, tail.c_str());
+      if (a.hasPosition)
+        sprintf_s(b, "{\"t\":%lu,\"e\":\"%s\",\"b\":%u,\"x\":%ld,\"y\":%ld}%s",
+                  a.delay, AName(a.type), a.btn, a.x, a.y, tail.c_str());
+      else
+        sprintf_s(b, "{\"t\":%lu,\"e\":\"%s\",\"b\":%u}%s",
+                  a.delay, AName(a.type), a.btn, tail.c_str());
       s += b;
       break;
     case A_WH:
@@ -1223,7 +1244,10 @@ bool Engine_ToJson(std::string &outJson) {
     }
     }
   }
-  s += "]}";
+  if (pretty)
+    s += "\r\n  ]\r\n}";
+  else
+    s += "]}";
   outJson = std::move(s);
   return true;
 }
@@ -1249,7 +1273,7 @@ bool Engine_FromJson(const std::string &bytes) {
   std::vector<MAc> tmp;
   int newSpeed = -10, newLoops = -1, newCont = -1;
   int onty = 0;
-  bool hasEvents = false;
+  bool hasEvents = false, currentCursor = false;
   double customSpeed = g_cfg.speedCustom;
   size_t pathPoints = 0;
   for (;;) {
@@ -1302,6 +1326,9 @@ bool Engine_FromJson(const std::string &bytes) {
       if (!json::Bool(j, b))
         return false;
       newCont = b ? 1 : 0;
+    } else if (key == L"currentCursor") {
+      if (!json::Bool(j, currentCursor))
+        return false;
     } else if (key == L"events") {
       if (hasEvents) return false;
       hasEvents = true;
@@ -1553,6 +1580,7 @@ bool Engine_FromJson(const std::string &bytes) {
     g_cfg.loops = newLoops;
   if (newCont >= 0)
     g_cfg.continuous = newCont;
+  g_currentCursor = currentCursor;
   g_events.swap(tmp);
   return true;
 }

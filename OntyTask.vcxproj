@@ -73,6 +73,7 @@
     <ClCompile Include="src\lang\lang.cpp" />
     <ClCompile Include="src\core\update.cpp" />
     <ClCompile Include="src\ui\msgbox.cpp" />
+    <ClCompile Include="src\ui\macro_dialogs.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\core\config.h" />
@@ -84,9 +85,17 @@
     <ClInclude Include="src\ui\gfx.h" />
     <ClInclude Include="src\ui\msgbox.h" />
     <ClInclude Include="src\ui\statusbar.h" />
+    <ClInclude Include="src\ui\macro_dialogs.h" />
+    <ClInclude Include="src\ui\macro_resources.h" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="src\app.rc" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="OntyLaunch.vcxproj">
+      <Project>{C4C5BB43-799C-49C7-8D93-A2B67FF2CEE2}</Project>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
   </ItemGroup>
   <UsingTask TaskName="CheckUtf8Bom" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
     <ParameterGroup>

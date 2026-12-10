@@ -31,6 +31,7 @@ struct MAc {
 };
 
 extern std::vector<MAc> g_events;
+extern bool g_currentCursor;
 extern std::atomic<int> g_state;
 extern std::atomic<int> g_playLoop;
 extern std::atomic<bool> g_playStopped;
@@ -55,5 +56,5 @@ double Engine_PlayEtaMs();
 void Engine_Shutdown();
 bool Engine_Save(const wchar_t *path);
 bool Engine_Load(const wchar_t *path);
-bool Engine_ToJson(std::string &outJson);
+bool Engine_ToJson(std::string &outJson, bool pretty = false);
 bool Engine_FromJson(const std::string &jsonStr);

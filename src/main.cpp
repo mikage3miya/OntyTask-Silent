@@ -6,6 +6,7 @@
 #include "lang/lang.h"
 #include "ui/gfx.h"
 #include "ui/msgbox.h"
+#include "ui/macro_dialogs.h"
 #include "ui/statusbar.h"
 #include <commctrl.h>
 #include <commdlg.h>
@@ -137,6 +138,8 @@ enum {
   IDM_CLICK_JIGGLE,
   IDM_CLICK_HOLD_KEY,
   IDM_CLICK_HOLD_CLEAR,
+  IDM_MACRO_EDITOR = 227,
+  IDM_CURRENT_CURSOR = 228,
   IDM_CLICK_HOLD_L = 300,
   IDM_CLICK_HOLD_R,
   IDM_CLICK_HOLD_M,
@@ -1261,14 +1264,31 @@ static ShortcutResult CreatePlaybackShortcut(const std::wstring &macroPath) {
     return ShortcutResult::Failed;
   std::wstring folder(executable, length);
   folder.resize(folder.find_last_of(L'\\'));
-  std::wstring name = FileNameOnly(macroPath);
+  const std::wstring launcher = folder + L"\\OntyLaunch.exe";
+  DWORD attributes = GetFileAttributesW(launcher.c_str());
+  if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+    MessageBoxW(g_hwnd, L"Keep OntyLaunch.exe beside OntyTask.exe to export a playback shortcut.",
+                L"Stream Deck shortcut", MB_OK | MB_ICONERROR);
+    return ShortcutResult::Failed;
+  }
+  wchar_t fullMacroPath[32768];
+  DWORD macroLength = GetFullPathNameW(macroPath.c_str(), 32768, fullMacroPath, nullptr);
+  if (!macroLength || macroLength >= 32768)
+    return ShortcutResult::Failed;
+  auto options = ShortcutOptions(g_hwnd, g_hInst);
+  if (!options)
+    return ShortcutResult::Cancelled;
+  const std::wstring absoluteMacro(fullMacroPath, macroLength);
+  const std::wstring macroFolder = absoluteMacro.substr(0, absoluteMacro.find_last_of(L'\\') + 1);
+  std::wstring name = FileNameOnly(absoluteMacro);
   size_t dot = name.find_last_of(L'.');
   if (dot != std::wstring::npos)
     name.resize(dot);
   name += L" (OntyTask).lnk";
 
   wchar_t path[MAX_PATH]{};
-  lstrcpynW(path, name.c_str(), MAX_PATH);
+  const std::wstring defaultPath = macroFolder + name;
+  lstrcpynW(path, (defaultPath.size() < MAX_PATH ? defaultPath : name).c_str(), MAX_PATH);
   OPENFILENAMEW dialog{};
   dialog.lStructSize = sizeof(dialog);
   dialog.hwndOwner = g_hwnd;
@@ -1277,6 +1297,7 @@ static ShortcutResult CreatePlaybackShortcut(const std::wstring &macroPath) {
   dialog.nMaxFile = MAX_PATH;
   dialog.lpstrDefExt = L"lnk";
   dialog.lpstrTitle = L(L_CREATE_SHORTCUT);
+  dialog.lpstrInitialDir = macroFolder.c_str();
   dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
   if (!GetSaveFileNameW(&dialog))
     return CommDlgExtendedError() == 0 ? ShortcutResult::Cancelled : ShortcutResult::Failed;
@@ -1288,9 +1309,10 @@ static ShortcutResult CreatePlaybackShortcut(const std::wstring &macroPath) {
   HRESULT result = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
                                     IID_IShellLinkW, reinterpret_cast<void **>(&link));
   if (SUCCEEDED(result)) {
-    std::wstring args = L"\"" + macroPath + L"\" --play";
-    result = link->SetPath(executable);
+    std::wstring args = std::wstring(L"\"") + fullMacroPath + L"\"" + *options;
+    result = link->SetPath(launcher.c_str());
     if (SUCCEEDED(result)) result = link->SetArguments(args.c_str());
+    if (SUCCEEDED(result)) result = link->SetShowCmd(SW_SHOWMINNOACTIVE);
     if (SUCCEEDED(result)) result = link->SetWorkingDirectory(folder.c_str());
     if (SUCCEEDED(result)) result = link->SetIconLocation(executable, 0);
     IPersistFile *file = nullptr;
@@ -1328,12 +1350,6 @@ static void AppendClipboardMenu(HMENU root) {
   std::wstring pasteText = std::wstring(L(L_PASTE_CLIPBOARD)) + L"\tCtrl+V";
   AddMI(clipM, IDM_COPY_CLIPBOARD, copyText.c_str(), 0xE8C8);
   AddMI(clipM, IDM_PASTE_CLIPBOARD, pasteText.c_str(), 0xE77F);
-  AppendMenuW(clipM, MF_SEPARATOR, 0, nullptr);
-  if (!g_lastFile.empty())
-    AddMI(clipM, IDM_CREATE_SHORTCUT, L(L_CREATE_SHORTCUT), 0xE71B);
-  else
-    AppendMenuW(clipM, MF_STRING | MF_GRAYED, IDM_CREATE_SHORTCUT,
-                L(L_CREATE_SHORTCUT));
   AppendMenuW(root, MF_POPUP, (UINT_PTR)clipM, L(L_CLIPBOARD));
   IconLast(root, 0xE77F);
 }
@@ -1559,6 +1575,12 @@ static void BuildMenu(HMENU root) {
   std::wstring saveText = std::wstring(L(L_SAVE)) + L"\tCtrl+S";
   AddMI(root, IDM_OPEN, openText.c_str(), 0xE8E5);
   AddMI(root, IDM_SAVE, saveText.c_str(), 0xE74E);
+  if (st == ST_IDLE) {
+    AddMI(root, IDM_MACRO_EDITOR, L"Edit macro events (JSON)...", 0xE70F);
+    AddCheck(root, IDM_CURRENT_CURSOR, L"Play at current cursor", g_currentCursor);
+    if (!g_events.empty())
+      AddMI(root, IDM_CREATE_SHORTCUT, L"Export / rebuild Stream Deck shortcut...", 0xE71B);
+  }
   AppendRecentMenu(root);
   AppendClipboardMenu(root);
   AppendMenuW(root, MF_SEPARATOR, 0, nullptr);
@@ -2552,7 +2574,29 @@ static void DoCmd(int id) {
     else
       StatusShow(L(L_CLIPBOARD_EMPTY), 2500);
     break;
+  case IDM_MACRO_EDITOR:
+    if (g_state.load() == ST_IDLE && !Clicker_IsRunning() && !g_recCountdown &&
+        !g_playCountdown && EditMacroEvents(g_hwnd, g_hInst)) {
+      g_dirty = true;
+      InvalidateRect(g_hwnd, nullptr, FALSE);
+    }
+    break;
+  case IDM_CURRENT_CURSOR:
+    if (g_state.load() == ST_IDLE && !Clicker_IsRunning() && !g_recCountdown &&
+        !g_playCountdown && !g_events.empty()) {
+      g_currentCursor = !g_currentCursor;
+      g_dirty = true;
+      InvalidateRect(g_hwnd, nullptr, FALSE);
+    }
+    break;
   case IDM_CREATE_SHORTCUT:
+    if (g_state.load() != ST_IDLE || Clicker_IsRunning() || g_recCountdown ||
+        g_playCountdown || g_events.empty())
+      break;
+    if (g_dirty || g_lastFile.empty())
+      DoCmd(IDM_SAVE_CURRENT);
+    if (g_dirty)
+      break;
     if (!g_lastFile.empty()) {
       auto result = CreatePlaybackShortcut(g_lastFile);
       if (result == ShortcutResult::Saved)
@@ -3249,6 +3293,8 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
       PlayCountdownTick();
     return 0;
   case WM_HOTKEY:
+    if (!IsWindowEnabled(hwnd))
+      return 0;
     if (w == HK_ID_REC)
       DoCmd(IDM_REC);
     else if (w == HK_ID_PLAY)
@@ -3320,7 +3366,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     return DefWindowProcW(hwnd, msg, w, l);
   case WM_COPYDATA: {
     auto *request = reinterpret_cast<const COPYDATASTRUCT *>(l);
-    if (!request || g_state.load() != ST_IDLE || Clicker_IsRunning() ||
+    if (!request || !IsWindowEnabled(hwnd) || g_state.load() != ST_IDLE || Clicker_IsRunning() ||
         g_dirty || g_recCountdown || g_playCountdown)
       return FALSE;
     if (request->dwData == 2 && request->cbData == 0 && !ClickerMode()) {
@@ -3346,7 +3392,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
   case WM_DROPFILES: {
     HDROP hDrop = (HDROP)w;
     wchar_t path[MAX_PATH];
-    if (g_state.load() == ST_IDLE && !Clicker_IsRunning() && !g_dirty &&
+    if (IsWindowEnabled(hwnd) && g_state.load() == ST_IDLE && !Clicker_IsRunning() && !g_dirty &&
         !g_recCountdown && !g_playCountdown && DragQueryFileW(hDrop, 0, path, MAX_PATH)) {
       std::wstring p = CleanPath(path);
       if (Engine_Load(p.c_str())) {

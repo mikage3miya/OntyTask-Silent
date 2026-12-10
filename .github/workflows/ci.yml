@@ -33,7 +33,7 @@ jobs:
               shell: powershell
               run: |
                   $arch = if ("${{ matrix.platform }}" -eq "Win32") { "x86" } else { "x64" }
-                  $exe = "bin\$arch\OntyTask.exe"
+                  $exe = "bin\$arch\OntyLaunch.exe"
 
                   if (-not (Test-Path $exe)) {
                     Write-Error "Executable not found: $exe"
@@ -46,6 +46,7 @@ jobs:
                     "speed": 100.0,
                     "loops": 1,
                     "continuous": false,
+                    "currentCursor": true,
                     "events": [
                       { "t": 10, "e": "kd", "vk": 65, "ext": 0 },
                       { "t": 10, "e": "ku", "vk": 65, "ext": 0 }
@@ -55,5 +56,13 @@ jobs:
                   $testFile = "$env:TEMP\smoke_test.onty"
                   Set-Content -Path $testFile -Value $testMacro -Encoding UTF8
 
-                  & $exe "$testFile" --play --loop 1 --speed 100 --close-after --min
-                  Remove-Item -Path $testFile -Force -ErrorAction SilentlyContinue
+                  try {
+                    $launcher = Start-Process -FilePath $exe -ArgumentList ('"' + $testFile + '" --validate-only') -PassThru
+                    if (!$launcher.WaitForExit(10000)) {
+                      $launcher.Kill()
+                      throw 'Launcher validation timed out'
+                    }
+                    if ($launcher.ExitCode -ne 0) { throw "Validation returned $($launcher.ExitCode)" }
+                  } finally {
+                    Remove-Item -LiteralPath $testFile -Force -ErrorAction SilentlyContinue
+                  }

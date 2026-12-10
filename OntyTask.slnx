@@ -3,4 +3,5 @@
     <Platform Name="x64" />
   </Configurations>
   <Project Path="OntyTask.vcxproj" Id="44a2b182-5aee-49c7-97aa-445084a42da2" />
+  <Project Path="OntyLaunch.vcxproj" Id="c4c5bb43-799c-49c7-8d93-a2b67ff2cee2" />
 </Solution>

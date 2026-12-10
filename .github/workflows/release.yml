@@ -76,13 +76,13 @@ jobs:
                     echo "Attempt $attempt: artifact $ART_NAME not ready yet. Waiting..."
                     sleep 20
                   done
-                  EXE=$(find dist -name '*.exe' -print -quit)
+                  ZIP=$(find dist -name 'OntyTask-Silent-x64.zip' -print -quit)
                   SUMS=$(find dist -name 'SHA256SUMS.txt' -print -quit)
-                  if [ -z "$EXE" ] || [ -z "$SUMS" ]; then
+                  if [ -z "$ZIP" ] || [ -z "$SUMS" ]; then
                     echo "::error::Build artifact for $TAG was not downloaded in time."
                     exit 1
                   fi
-                  echo "Downloaded: $EXE"
+                  echo "Downloaded: $ZIP"
                   echo "Downloaded: $SUMS"
 
             - name: Fill version into release notes
@@ -102,7 +102,7 @@ jobs:
                   PRERELEASE=""
                   case "$TAG" in *-*) PRERELEASE="--prerelease" ;; esac
                   gh release create "$TAG" \
-                    $(find dist -name '*.exe') \
+                    $(find dist -name 'OntyTask-Silent-x64.zip') \
                     $(find dist -name 'SHA256SUMS.txt') \
                     --title "$TAG" \
                     --notes-file release-notes.md \

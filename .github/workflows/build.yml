@@ -28,14 +28,14 @@ jobs:
             - name: Prepare release files
               shell: pwsh
               run: |
-                  $exe = Get-ChildItem 'bin/x64/*.exe' -File | Select-Object -First 1
-                  if (-not $exe) { throw 'No executable found in bin/x64' }
-                  if ($exe.Name -ne 'OntyTask.exe') {
-                    Move-Item -Path $exe.FullName -Destination (Join-Path 'bin/x64' 'OntyTask.exe') -Force
+                  $files = @('bin/x64/OntyTask.exe','bin/x64/OntyLaunch.exe','LICENSE','CREDITS.md','README.md')
+                  foreach ($file in $files) {
+                    if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing $file" }
                   }
-                  $target = 'bin/x64/OntyTask.exe'
+                  $target = 'bin/x64/OntyTask-Silent-x64.zip'
+                  Compress-Archive -LiteralPath $files -DestinationPath $target
                   $hash = (Get-FileHash -Path $target -Algorithm SHA256).Hash.ToLower()
-                  $line = "$hash  OntyTask.exe"
+                  $line = "$hash  OntyTask-Silent-x64.zip"
                   $line | Set-Content -Path 'bin/x64/SHA256SUMS.txt' -Encoding ascii
                   Write-Output $line
                   Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "## SHA-256`n$line"
@@ -45,6 +45,6 @@ jobs:
               with:
                   name: OntyTask-Release-${{ github.ref_name }}
                   path: |
-                      bin/x64/OntyTask.exe
+                      bin/x64/OntyTask-Silent-x64.zip
                       bin/x64/SHA256SUMS.txt
                   if-no-files-found: error
