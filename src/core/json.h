@@ -67,12 +67,21 @@ inline bool Bool(Js &j, bool &out) {
   return false;
 }
 
-inline wchar_t Hex4(Js &j) {
+inline bool Hex4(Js &j, wchar_t &value) {
   if (j.e - j.p < 4)
-    return 0;
-  wchar_t v = (wchar_t)wcstol(std::wstring(j.p, j.p + 4).c_str(), nullptr, 16);
-  j.p += 4;
-  return v;
+    return false;
+  unsigned code = 0;
+  for (int i = 0; i < 4; ++i) {
+    wchar_t c = *j.p++;
+    unsigned digit;
+    if (c >= L'0' && c <= L'9') digit = c - L'0';
+    else if (c >= L'a' && c <= L'f') digit = c - L'a' + 10;
+    else if (c >= L'A' && c <= L'F') digit = c - L'A' + 10;
+    else return false;
+    code = code * 16 + digit;
+  }
+  value = static_cast<wchar_t>(code);
+  return true;
 }
 
 inline bool Str(Js &j, std::wstring &out) {
@@ -85,6 +94,8 @@ inline bool Str(Js &j, std::wstring &out) {
     wchar_t c = *j.p++;
     if (c == L'"')
       return true;
+    if (c < 0x20)
+      return false;
     if (c != L'\\') {
       out += c;
       continue;
@@ -118,16 +129,19 @@ inline bool Str(Js &j, std::wstring &out) {
       out += L'\t';
       break;
     case L'u': {
-      wchar_t v = Hex4(j);
-      if (v >= 0xD800 && v <= 0xDBFF && j.e - j.p >= 6 && j.p[0] == L'\\' &&
-          j.p[1] == L'u') {
+      wchar_t v;
+      if (!Hex4(j, v) || (v >= 0xDC00 && v <= 0xDFFF))
+        return false;
+      out += v;
+      if (v >= 0xD800 && v <= 0xDBFF) {
+        if (j.e - j.p < 6 || j.p[0] != L'\\' || j.p[1] != L'u')
+          return false;
         j.p += 2;
-        wchar_t lo = Hex4(j);
-        if (lo >= 0xDC00 && lo <= 0xDFFF)
-          v = (wchar_t)(0x10000 + (((v - 0xD800) << 10) | (lo - 0xDC00)));
+        wchar_t lo;
+        if (!Hex4(j, lo) || lo < 0xDC00 || lo > 0xDFFF)
+          return false;
+        out += lo;
       }
-      if (v)
-        out += v;
       break;
     }
     default:

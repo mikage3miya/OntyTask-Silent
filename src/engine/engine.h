@@ -1,13 +1,16 @@
 ﻿#pragma once
 #include <atomic>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 #include <windows.h>
 
-enum { A_MD = 0, A_MU, A_KD, A_KU, A_MOVE, A_WH };
+struct WindowTarget;
+enum { A_MD = 0, A_MU, A_KD, A_KU, A_MOVE, A_WH, A_SWITCH_WINDOW, A_WAIT_WINDOW, A_WAIT_ACTIVATE };
 enum { HK_CTRL = 1, HK_SHIFT = 2, HK_ALT = 4, HK_WIN = 8 };
 enum { ST_IDLE = 0, ST_REC = 1, ST_PLAY = 2 };
+enum class RecordTarget { Desktop, Guarded, WindowRelative, MultiWindow };
 
 struct MAc {
   int type;
@@ -25,6 +28,9 @@ struct MAc {
   std::vector<std::pair<WORD, WORD>> path;
   std::vector<WORD> pdelays;
   SHORT wheel;
+  std::shared_ptr<WindowTarget> window;
+  DWORD timeout = 5000;
+  UINT clientDpi = 96;
   MAc()
       : type(0), delay(0), x(0), y(0), btn(0), vk(0), flags(0), mDown(false),
         mUp(false), relative(false), wheel(0) {}
@@ -32,6 +38,7 @@ struct MAc {
 
 extern std::vector<MAc> g_events;
 extern bool g_currentCursor;
+extern RecordTarget g_recordTarget;
 extern std::atomic<int> g_state;
 extern std::atomic<int> g_playLoop;
 extern std::atomic<bool> g_playStopped;
@@ -48,7 +55,22 @@ void Engine_FlushMoves();
 bool Engine_Record();
 bool Engine_RecordStop();
 HANDLE Engine_AcquireActivity();
-bool Engine_Play();
+struct WindowRecovery {
+  std::wstring message;
+  HWND selected = nullptr;
+  DWORD pid = 0;
+  bool update = false;
+};
+using RecoveryPrompt = bool (*)(WindowRecovery &);
+bool Engine_Play(RecoveryPrompt prompt = nullptr);
+bool Engine_RecoveryCancelled();
+bool Engine_ApplyTargetUpdates();
+const std::wstring &Engine_TargetError();
+bool Engine_WindowRelative();
+bool Engine_HasTarget();
+bool Engine_StopOnFocusLoss();
+void Engine_SetStopOnFocusLoss(bool enabled);
+bool Engine_TargetFailed();
 int Engine_PlayOnce(DWORD delay);
 void Engine_PlayStop();
 double Engine_PlayProgress();

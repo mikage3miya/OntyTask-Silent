@@ -33,6 +33,7 @@
 #include <cerrno>
 #define WM_APP_RECORD_LIMIT (WM_APP + 8)
 #define WM_APP_PLAYDONE (WM_APP + 3)
+#define WM_APP_RECORD_TARGET_LOST (WM_APP + 9)
 #define WM_APP_QUIT (WM_APP + 7)
 #define WM_IN_OK (WM_APP + 20)
 #define WM_IN_CANCEL (WM_APP + 21)
@@ -152,6 +153,12 @@ enum {
   IDM_ACCENT_RESET,
   IDM_THEME_IMPORT,
   IDM_UISCALE = 313,
+  IDM_RECORD_DESKTOP = 314,
+  IDM_RECORD_GUARDED,
+  IDM_RECORD_WINDOW_RELATIVE,
+  IDM_STOP_ON_FOCUS_LOSS,
+  IDM_RECORD_MULTI_WINDOW,
+  IDM_WINDOW_TARGETS,
   IDM_THEME_0 = 320,
   IDM_PANIC_ADD = 230,
   IDM_PANIC_CHANGE_0 = 231,
@@ -856,7 +863,7 @@ static std::wstring TipFor(UINT id) {
   case TIP_MIN:
     return L(L_MIN);
   case TIP_CLOSE:
-    return L(g_cfg.trayEnable ? L_HIDE : L_EXIT);
+    return L(L_EXIT);
   case TIP_ICON:
     return std::wstring(L(L_APPNAME)) + L" \u2014 " + L(L_ABOUT);
   case TIP_RESAVE:
@@ -1577,7 +1584,22 @@ static void BuildMenu(HMENU root) {
   AddMI(root, IDM_SAVE, saveText.c_str(), 0xE74E);
   if (st == ST_IDLE) {
     AddMI(root, IDM_MACRO_EDITOR, L"Edit macro events (JSON)...", 0xE70F);
-    AddCheck(root, IDM_CURRENT_CURSOR, L"Play at current cursor", g_currentCursor);
+    if (!Engine_WindowRelative())
+      AddCheck(root, IDM_CURRENT_CURSOR, L"Play at current cursor", g_currentCursor);
+    HMENU recording = CreatePopupMenu();
+    AddCheck(recording, IDM_RECORD_DESKTOP, L"Desktop coordinates",
+             g_recordTarget == RecordTarget::Desktop);
+    AddCheck(recording, IDM_RECORD_GUARDED, L"Desktop coordinates with target check",
+             g_recordTarget == RecordTarget::Guarded);
+    AddCheck(recording, IDM_RECORD_WINDOW_RELATIVE, L"Window-relative coordinates",
+             g_recordTarget == RecordTarget::WindowRelative);
+    AddCheck(recording, IDM_RECORD_MULTI_WINDOW, L"Multi-window recording",
+             g_recordTarget == RecordTarget::MultiWindow);
+    AppendMenuW(root, MF_POPUP, reinterpret_cast<UINT_PTR>(recording), L"Recording target");
+    if (!g_events.empty() && g_events.front().window)
+      AddMI(root, IDM_WINDOW_TARGETS, L"Window targets...", 0xE7C4);
+    if (Engine_HasTarget() && !Engine_WindowRelative())
+      AddCheck(root, IDM_STOP_ON_FOCUS_LOSS, L"Stop on target focus loss", Engine_StopOnFocusLoss());
     if (!g_events.empty())
       AddMI(root, IDM_CREATE_SHORTCUT, L"Export / rebuild Stream Deck shortcut...", 0xE71B);
   }
@@ -1870,7 +1892,7 @@ static void PlayCountdownTick() {
   g_playCountdown--;
   if (g_playCountdown <= 0) {
     KillTimer(g_hwnd, 5);
-    if (Engine_Play()) {
+    if (Engine_Play(PromptWindowRecovery)) {
       StatusPersistent(EngineStatusText().c_str());
       if (g_cfg.autoMinimize)
         ShowWindow(g_hwnd, SW_HIDE);
@@ -1895,7 +1917,7 @@ static void StartPlayWithCountdown() {
     InvalidateRect(g_hwnd, nullptr, FALSE);
     return;
   }
-  if (Engine_Play()) {
+  if (Engine_Play(PromptWindowRecovery)) {
     StatusPersistent(EngineStatusText().c_str());
     if (g_cfg.autoMinimize)
       ShowWindow(g_hwnd, SW_HIDE);
@@ -2574,6 +2596,13 @@ static void DoCmd(int id) {
     else
       StatusShow(L(L_CLIPBOARD_EMPTY), 2500);
     break;
+  case IDM_WINDOW_TARGETS:
+    if (g_state.load() == ST_IDLE && !Clicker_IsRunning() && !g_recCountdown &&
+        !g_playCountdown && EditWindowTargets(g_hwnd)) {
+      g_dirty = true;
+      InvalidateRect(g_hwnd, nullptr, FALSE);
+    }
+    break;
   case IDM_MACRO_EDITOR:
     if (g_state.load() == ST_IDLE && !Clicker_IsRunning() && !g_recCountdown &&
         !g_playCountdown && EditMacroEvents(g_hwnd, g_hInst)) {
@@ -2583,10 +2612,29 @@ static void DoCmd(int id) {
     break;
   case IDM_CURRENT_CURSOR:
     if (g_state.load() == ST_IDLE && !Clicker_IsRunning() && !g_recCountdown &&
-        !g_playCountdown && !g_events.empty()) {
+        !g_playCountdown && !g_events.empty() && !Engine_WindowRelative()) {
       g_currentCursor = !g_currentCursor;
       g_dirty = true;
       InvalidateRect(g_hwnd, nullptr, FALSE);
+    }
+    break;
+  case IDM_RECORD_DESKTOP:
+  case IDM_RECORD_GUARDED:
+  case IDM_RECORD_WINDOW_RELATIVE:
+  case IDM_RECORD_MULTI_WINDOW:
+    if (g_state.load() == ST_IDLE && !g_recCountdown && !g_playCountdown) {
+      g_recordTarget = id == IDM_RECORD_DESKTOP ? RecordTarget::Desktop :
+                       id == IDM_RECORD_GUARDED ? RecordTarget::Guarded :
+                       id == IDM_RECORD_WINDOW_RELATIVE ? RecordTarget::WindowRelative :
+                       RecordTarget::MultiWindow;
+      if (g_recordTarget != RecordTarget::Desktop)
+        StatusShow(L"Focus the target window and use the recording hotkey.", 3500);
+    }
+    break;
+  case IDM_STOP_ON_FOCUS_LOSS:
+    if (g_state.load() == ST_IDLE && Engine_HasTarget() && !Engine_WindowRelative()) {
+      Engine_SetStopOnFocusLoss(!Engine_StopOnFocusLoss());
+      g_dirty = true;
     }
     break;
   case IDM_CREATE_SHORTCUT:
@@ -3216,12 +3264,9 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     g_pressCell = g_hoverCell;
     if (g_hoverT == 1)
       ShowWindow(hwnd, SW_MINIMIZE);
-    else if (g_hoverT == 2) {
-      if (g_cfg.trayEnable)
-        ShowWindow(hwnd, SW_HIDE);
-      else
-        PostMessageW(hwnd, WM_APP_QUIT, 0, 0);
-    } else if (g_hoverT == 3) {
+    else if (g_hoverT == 2)
+      PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    else if (g_hoverT == 3) {
       g_cfg.topmost = !g_cfg.topmost;
       SetWindowPos(hwnd, g_cfg.topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0,
                    0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -3327,18 +3372,29 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
       StatusShow(L(L_ST_MAX), 3000);
     }
     return 0;
+  case WM_APP_RECORD_TARGET_LOST:
+    if (g_state.load() == ST_REC) {
+      DoCmd(IDM_REC);
+      StatusShow(L"Recording stopped because the target or its DPI changed.", 3500);
+    }
+    return 0;
   case WM_APP_PLAYDONE:
     if (g_state.load() != ST_IDLE)
       return 0;
     Engine_Shutdown();
+    if (Engine_ApplyTargetUpdates())
+      g_dirty = true;
     TraySync();
     StatusHide();
     CursorTipHide();
     if (g_cfg.autoMinimize) {
-      ShowWindow(hwnd, SW_SHOW);
-      SetForegroundWindow(hwnd);
+      ShowWindow(hwnd, Engine_HasTarget() ? SW_SHOWNOACTIVATE : SW_SHOW);
+      if (!Engine_HasTarget())
+        SetForegroundWindow(hwnd);
     }
-    if (g_playStopped.load())
+    if (Engine_TargetFailed())
+      StatusShow(Engine_TargetError().c_str(), 5500);
+    else if (g_playStopped.load())
       StatusShow(L(L_ST_PLAYSTOP), 2500);
     InvalidateRect(hwnd, nullptr, FALSE);
     return 0;
@@ -3411,10 +3467,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     return 0;
   }
   case WM_CLOSE:
-    if (g_cfg.trayEnable)
-      ShowWindow(hwnd, SW_HIDE);
-    else
-      PostMessageW(hwnd, WM_APP_QUIT, 0, 0);
+    DestroyWindow(hwnd);
     return 0;
   case WM_QUERYENDSESSION:
     ConfigSave();

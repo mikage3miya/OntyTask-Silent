@@ -32,8 +32,12 @@ jobs:
                   foreach ($file in $files) {
                     if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing $file" }
                   }
+                  $stage = 'bin/x64/portable'
+                  New-Item -ItemType Directory -Path "$stage/docs" -Force | Out-Null
+                  Copy-Item -LiteralPath $files -Destination $stage
+                  Copy-Item -LiteralPath 'docs/MULTI_WINDOW.md' -Destination "$stage/docs"
                   $target = 'bin/x64/OntyTask-Silent-x64.zip'
-                  Compress-Archive -LiteralPath $files -DestinationPath $target
+                  Compress-Archive -Path "$stage/*" -DestinationPath $target
                   $hash = (Get-FileHash -Path $target -Algorithm SHA256).Hash.ToLower()
                   $line = "$hash  OntyTask-Silent-x64.zip"
                   $line | Set-Content -Path 'bin/x64/SHA256SUMS.txt' -Encoding ascii
