@@ -1,10 +1,9 @@
-<img src="assets/readme/OntyTask.png" height="128" alt="OntyTask - logo & screenshots"/>
-<h1 align="center">Credits</h1>
+# OntyTask Silent credits
 
-## Author
-
-- Agzes - creator and maintainer
+OntyTask Silent is based on [OntyTask](https://github.com/Agzes/OntyTask), originally created and maintained by Agzes.
 
 ## Translation help
 
-- @aaxuan - Simplified Chinese ([#1](https://github.com/Agzes/OntyTask/issues/1))
+- @aaxuan — Simplified Chinese ([upstream contribution](https://github.com/Agzes/OntyTask/issues/1))
+
+See [LICENSE](LICENSE) for the GNU GPL v3.0 license.

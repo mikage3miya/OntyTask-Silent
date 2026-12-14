@@ -42,6 +42,7 @@ extern HINSTANCE g_hInst;
 extern std::vector<std::wstring> g_recentFiles;
 
 void ConfigLoad();
-void ConfigSave();
+bool ConfigSave();
+std::wstring AppFilePath(const wchar_t *name);
 void RecentAdd(const std::wstring &path);
 void RecentClear();

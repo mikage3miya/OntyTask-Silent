@@ -10,7 +10,7 @@ If you're creating a translation for another language, this table shows you wher
 
 | Key                  | English (`en`)                                                                   | Russian (`ru`)                                                                      | Where it appears          | Notes                    |
 | :------------------- | :------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------- | :------------------------ | :----------------------- |
-| `app`                | OntyTask                                                                         | OntyTask                                                                            | Window titles and headers | App name, keep unchanged |
+| `app` | OntyTask Silent | OntyTask Silent | Application | Identity |
 | `record`             | Record                                                                           | Запись                                                                              | Toolbar and menu          | Main action              |
 | `stop`               | Stop                                                                             | Остановить                                                                          | Toolbar and menu          | Shown while active       |
 | `play`               | Play                                                                             | Воспроизвести                                                                       | Toolbar and menu          | Main action              |
@@ -46,7 +46,6 @@ If you're creating a translation for another language, this table shows you wher
 | `lang_ru`            | Русский                                                                          | Русский                                                                             | Language menu             | Russian option           |
 | `lang_zh`            | 简体中文                                                                         | 简体中文                                                                            | Language menu             | Chinese option           |
 | `lang_import`        | Import translation JSON...                                                       | Импорт перевода JSON...                                                             | Language menu             | Import JSON file         |
-| `lang_translate`     | Translate on GitHub...                                                           | Перевести на GitHub...                                                              | Language menu             | Opens GitHub link        |
 | `hotkeys`            | Hotkeys                                                                          | Горячие клавиши                                                                     | Main menu                 | Hotkeys submenu          |
 | `hk_record`          | Recording                                                                        | Запись                                                                              | Hotkeys menu              | Record shortcut          |
 | `hk_play`            | Playback                                                                         | Воспроизведение                                                                     | Hotkeys menu              | Play shortcut            |
@@ -67,14 +66,9 @@ If you're creating a translation for another language, this table shows you wher
 | `sb_center`          | Center                                                                           | По центру                                                                           | Status bar menu           | Align center             |
 | `sb_right`           | Right                                                                            | Справа                                                                              | Status bar menu           | Align right              |
 | `sb_follow_monitor`  | Follow cursor monitor                                                            | Следовать за монитором курсора                                                      | Status bar menu           | Move across screens      |
-| `assoc_onty`         | Associate .onty files                                                            | Ассоциировать файлы .onty                                                           | Main menu                 | Register file type       |
-| `assoc_success`      | .onty files registered                                                           | Файлы .onty привязаны                                                               | Status notification       | Toast message            |
-| `assoc_removed`      | .onty association removed                                                        | Привязка .onty удалена                                                              | Status notification       | Toast message            |
 | `topmost`            | Always on top                                                                    | Поверх всех окон                                                                    | Main menu / pin button    | Pin window on top        |
-| `update`             | Check for updates...                                                             | Проверить обновления...                                                             | Menu & About dialog       | Check for updates        |
-| `update_available`   | Update available!                                                                | Доступно обновление!                                                                | Status notification       | Update found             |
 | `exit`               | Exit                                                                             | Выход                                                                               | Main menu                 | Closes OntyTask          |
-| `about`              | About OntyTask                                                                   | О программе OntyTask                                                                | Main menu                 | Opens About box          |
+| `about` | About OntyTask Silent | О программе OntyTask Silent | Application | Identity |
 | `status_rec_stop`    | Recording stopped                                                                | Запись остановлена                                                                  | Status notification       | Toast message            |
 | `status_play`        | Playing                                                                          | Воспроизведение                                                                     | Status bar                | While playing            |
 | `status_play_stop`   | Playback stopped                                                                 | Воспроизведение остановлено                                                         | Status notification       | Toast message            |
@@ -85,20 +79,15 @@ If you're creating a translation for another language, this table shows you wher
 | `elevated_warn`      | Active window requires administrator rights: run OntyTask as administrator       | Активное окно требует прав администратора: запустите OntyTask от администратора     | Status bar                | Elevated target warning  |
 | `elevated_cursor`    | Window under cursor requires administrator rights: run OntyTask as administrator | Окно под курсором требует прав администратора: запустите OntyTask от администратора | Status bar                | Elevated cursor warning  |
 | `status_max`         | Event limit reached                                                              | Достигнут лимит событий                                                             | Status notification       | Max events warning       |
-| `status_uptodate`    | You have the latest version                                                      | У вас последняя версия                                                              | Status notification       | Up-to-date message       |
-| `status_updatefail`  | Update check failed                                                              | Не удалось проверить обновления                                                     | Status notification       | Network error            |
 | `status_translated`  | Translation imported                                                             | Перевод импортирован                                                                | Status notification       | Import success           |
 | `status_loaded`      | Macro loaded                                                                     | Макрос загружен                                                                     | Status notification       | Load success             |
-| `about_desc`         | An open-source successor to TinyTask for fast desktop and 3D automation.         | Открытый наследник TinyTask для быстрой автоматизации на рабочем столе и в 3D.      | About dialog              | App description          |
-| `github`             | GitHub                                                                           | GitHub                                                                              | About dialog              | GitHub button            |
-| `license`            | License                                                                          | Лицензия                                                                            | About dialog              | License button           |
+| `about_desc` | Record mouse and keyboard actions across windows. Play macros silently from shortcuts or Stream Deck. | Записывайте действия мыши и клавиатуры в разных окнах. Запускайте макросы без интерфейса через ярлыки или Stream Deck. | Application | Identity |
 | `prompt_loops`       | Number of playback loops (1-99999)                                               | Число повторов проигрывания (1-99999)                                               | Input dialog              | Prompt                   |
 | `prompt_speed`       | Speed multiplier (0.01-1000)                                                     | Множитель скорости (0.01-1000)                                                      | Input dialog              | Prompt                   |
 | `ok`                 | OK                                                                               | OK                                                                                  | Dialog buttons            | Confirm                  |
 | `cancel`             | Cancel                                                                           | Отмена                                                                              | Dialog buttons            | Cancel                   |
 | `save_fail`          | Unable to save file                                                              | Не удалось сохранить файл                                                           | Status notification       | Save error               |
 | `minimize`           | Minimize                                                                         | Свернуть                                                                            | Window tooltip            | Minimize button          |
-| `hide`               | Hide to tray                                                                     | Скрыть в трей                                                                       | Window tooltip            | Close button             |
 | `settings`           | Settings                                                                         | Настройки                                                                           | Button tooltip            | Menu button              |
 | `resave`             | Save changes                                                                     | Сохранить изменения                                                                 | Button tooltip            | Quick save dot           |
 | `saved`              | Saved                                                                            | Сохранено                                                                           | Button tooltip            | Up to date dot           |
@@ -106,9 +95,7 @@ If you're creating a translation for another language, this table shows you wher
 | `yes`                | Yes                                                                              | Да                                                                                  | Dialog button             | Yes                      |
 | `no`                 | No                                                                               | Нет                                                                                 | Dialog button             | No                       |
 | `new_macro`          | New macro                                                                        | Новый макрос                                                                        | Status bar                | Unsaved file label       |
-| `developed`          | Developed with \u2764 by Agzes                                                   | Разработано с \u2764 - Agzes                                                        | About dialog              | Credits                  |
-| `credits`            | Credits                                                                          | Благодарности                                                                       | About dialog              | Opens CREDITS.md         |
-| `donate`             | Donate                                                                           | Поддержать                                                                          | About dialog              | Opens donate page        |
+| `developed` | Based on OntyTask by Agzes | На основе OntyTask от Agzes | Application | Identity |
 | `lic_line`           | Licensed under GNU GPL v3.0                                                      | Лицензия: GNU GPL v3.0                                                              | About dialog              | License note             |
 | `tray_icon`          | Tray icon                                                                        | Иконка трея                                                                         | Menu setting              | Tray icon style          |
 | `tray_auto`          | Follow theme                                                                     | Как тема                                                                            | Menu setting              | Sync with theme          |
@@ -128,13 +115,6 @@ If you're creating a translation for another language, this table shows you wher
 | `create_shortcut`    | Create Desktop shortcut                                                          | Создать ярлык на рабочем столе                                                      | Menu item                 | Create shortcut          |
 | `shortcut_success`   | Desktop shortcut created                                                         | Ярлык создан на рабочем столе                                                       | Status notification       | Success toast            |
 | `shortcut_fail`      | Failed to create shortcut                                                        | Не удалось создать ярлык                                                            | Status notification       | Error toast              |
-| `install_local`      | Install OntyTask to Local AppData                                                | Установить OntyTask в Local AppData                                                 | Menu item                 | Install action           |
-| `install_success`    | OntyTask installed successfully                                                  | OntyTask успешно установлен                                                         | Status notification       | Install success          |
-| `install_fail`       | Failed to install OntyTask                                                       | Не удалось установить OntyTask                                                      | Status notification       | Install error            |
-| `uninstall_local`    | Uninstall OntyTask                                                               | Удалить OntyTask                                                                    | Menu item                 | Uninstall action         |
-| `uninstall_confirm`  | Are you sure you want to uninstall OntyTask and remove shortcuts?                | Вы уверены, что хотите удалить OntyTask и его ярлыки?                               | Dialog prompt             | Confirmation prompt      |
-| `uninstall_success`  | OntyTask uninstalled                                                             | OntyTask удален                                                                     | Status notification       | Uninstall success        |
-| `uninstall_fail`     | Failed to uninstall OntyTask                                                     | Не удалось удалить OntyTask                                                         | Status notification       | Uninstall error          |
 | `mode`               | Mode                                                                             | Режим                                                                               | Mode button and menu      | Mode selection           |
 | `mode_onty`          | Onty                                                                             | Onty                                                                                | Mode list                 | Macro recorder mode      |
 | `mode_clicker`       | Clicker                                                                          | Кликер                                                                              | Mode list                 | Autoclicker mode         |
@@ -189,6 +169,87 @@ If you're creating a translation for another language, this table shows you wher
 | `scale`              | Interface scale                                                                  | Масштаб интерфейса                                                                  | Main menu                 | UI scale                 |
 | `progress`           | Progress bar                                                                     | Прогресс-бар                                                                        | Status bar                | Playback progress        |
 | `eta`                | ETA                                                                              | Осталось                                                                            | Status bar                | Playback time left       |
+| `edit_events` | Edit macro events (JSON)... | Изменить события макроса (JSON)... | Macro recorder | |
+| `play_cursor` | Play at current cursor | Воспроизвести у курсора | Macro recorder | |
+| `desktop` | Desktop coordinates | Координаты экрана | Macro recorder | |
+| `guarded` | Desktop coordinates with target check | Координаты экрана с проверкой окна | Macro recorder | |
+| `relative_window` | Window-relative coordinates | Координаты окна | Macro recorder | |
+| `multi_window` | Multi-window recording | Запись нескольких окон | Macro recorder | |
+| `record_target` | Recording target | Цель записи | Macro recorder | |
+| `target_menu` | Window targets... | Целевые окна... | Macro recorder | |
+| `stop_focus` | Stop on target focus loss | Остановить при потере фокуса | Macro recorder | |
+| `export_link` | Export / rebuild Stream Deck shortcut... | Создать или обновить ярлык Stream Deck... | Macro recorder | |
+| `need_launcher` | Keep OntyLaunch.exe beside OntyTask.exe to export a playback shortcut. | Поместите OntyLaunch.exe рядом с OntyTask.exe для создания ярлыка. | Macro recorder | |
+| `link_title` | Stream Deck shortcut | Ярлык Stream Deck | Macro recorder | |
+| `focus_record` | Focus the target window and use the recording hotkey. | Выберите окно и нажмите горячую клавишу записи. | Macro recorder | |
+| `focus_play` | Focus the matching window and use the playback hotkey. | Выберите нужное окно и нажмите клавишу воспроизведения. | Macro recorder | |
+| `changed_dpi` | Recording stopped because the target or its DPI changed. | Запись остановлена из-за смены окна или DPI. | Macro recorder | |
+| `target_caption` | Window targets | Целевые окна | Macro recorder | |
+| `step_label` | Step / target / recorded title | Шаг / цель / заголовок при записи | Macro recorder | |
+| `timeout_label` | Timeout (ms) | Тайм-аут (мс) | Macro recorder | |
+| `shared_rules` | Shared rules for this target ID (blank = ignore) | Условия для этого ID (пустые поля игнорируются) | Macro recorder | |
+| `process_label` | Process | Процесс | Macro recorder | |
+| `class_label` | Class | Класс | Macro recorder | |
+| `path_label` | EXE path | Путь EXE | Macro recorder | |
+| `exact_label` | Exact title | Заголовок | Macro recorder | |
+| `contains_label` | Title contains | Содержит | Macro recorder | |
+| `workbook_label` | Workbook | Книга | Macro recorder | |
+| `view_label` | View | Вид | Macro recorder | |
+| `workbook_help` | Use a local workbook path. View number is optional. | Укажите локальный путь к книге. Номер вида необязателен. | Macro recorder | |
+| `open_windows` | Open windows | Открытые окна | Macro recorder | |
+| `refresh` | Refresh | Обновить | Macro recorder | |
+| `pick_window` | Use selected | Выбрать | Macro recorder | |
+| `test_match` | Test match | Проверить | Macro recorder | |
+| `test_all` | Test all | Проверить все | Macro recorder | |
+| `activate` | Activate | Активировать | Macro recorder | |
+| `apply` | Apply | Применить | Macro recorder | |
+| `recover_caption` | Playback paused - choose a window | Пауза — выберите окно | Macro recorder | |
+| `update_target` | Update this target in the macro (save afterwards) | Обновить цель в макросе (затем сохраните) | Macro recorder | |
+| `retry` | Retry | Повторить | Macro recorder | |
+| `resume` | Select and continue | Выбрать и продолжить | Macro recorder | |
+| `editor_caption` | Edit macro events | События макроса | Macro recorder | |
+| `editor_help` | Edit the event array in order. The field t is the delay in milliseconds. | Редактируйте события по порядку. Поле t задаёт задержку в миллисекундах. | Macro recorder | |
+| `options_caption` | Shortcut playback options | Параметры ярлыка | Macro recorder | |
+| `options_help` | Leave blank to use the macro or playback defaults. | Пустые поля используют стандартные значения. | Macro recorder | |
+| `repeat_label` | Repeats | Повторы | Macro recorder | |
+| `delay_label` | Start delay (ms) | Задержка (мс) | Macro recorder | |
+| `continue_btn` | Continue | Далее | Macro recorder | |
+| `invalid_events` | Invalid .onty JSON. Review your changes and try again. | Неверный JSON .onty. Проверьте изменения. | Macro recorder | |
+| `large_macro` | This macro is too large for the event editor. | Макрос слишком велик для редактора. | Macro recorder | |
+| `invalid_options` | Use 0 or 0.01-1000 for speed, 1-99999 for repeats, and 0-60000 for delay. Blank fields use the defaults. | Скорость 0 или 0.01–1000, повторы 1–99999, задержка 0–60000. Пустые поля используют стандартные значения. | Macro recorder | |
+| `invalid_timeout` | Timeout must be 100 to 60000 ms. | Тайм-аут от 100 до 60000 мс. | Macro recorder | |
+| `invalid_view` | Enter a workbook and a view number from 1 to 65535 or leave View blank. | Укажите книгу и номер вида от 1 до 65535 либо оставьте вид пустым. | Macro recorder | |
+| `invalid_book` | Enter a full local workbook path. | Укажите полный локальный путь к книге. | Macro recorder | |
+| `need_rule` | Specify at least one matching condition. | Укажите хотя бы одно условие. | Macro recorder | |
+| `step_prefix` | Step | Шаг | Macro recorder | |
+| `many_matches` | Multiple matches. Add a title or path. | Несколько окон. Добавьте заголовок или путь. | Macro recorder | |
+| `no_match` | No match. | Нет совпадений. | Macro recorder | |
+| `unique_prefix` | Unique - | Одно окно — | Macro recorder | |
+| `activation_suffix` | (activation failed) | (не удалось активировать) | Macro recorder | |
+| `switch_action` | Switch window | Переключить окно | Macro recorder | |
+| `wait_action` | Wait for foreground | Ждать фокуса | Macro recorder | |
+| `activate_action` | Wait and activate | Ждать и активировать | Macro recorder | |
+| `choose_window` | Choose a window first. | Сначала выберите окно. | Macro recorder | |
+| `closed_window` | Window closed. Refresh the list. | Окно закрыто. Обновите список. | Macro recorder | |
+| `restore_window` | Restore the window and try again. | Восстановите окно и повторите попытку. | Macro recorder | |
+| `check_rules` | Check the new rules with Test match before applying. | Проверьте условия перед применением. | Macro recorder | |
+| `point_blocked` | Mouse point outside or covered | Точка вне окна или перекрыта | Macro recorder | |
+| `focus_lost` | Target lost focus | Окно потеряло фокус | Macro recorder | |
+| `book_changed` | Workbook unavailable or changed | Книга недоступна или изменилась | Macro recorder | |
+| `missing_window` | No matching window | Окно не найдено | Macro recorder | |
+| `selection_changed` | Selected window changed | Выбранное окно изменилось | Macro recorder | |
+| `ambiguous_window` | Multiple matching windows | Найдено несколько окон | Macro recorder | |
+| `wait_timeout` | Waiting for foreground timed out | Время ожидания фокуса истекло | Macro recorder | |
+| `still_minimized` | Window still minimized | Окно свёрнуто | Macro recorder | |
+| `activation_failed` | Could not activate window | Не удалось активировать окно | Macro recorder | |
+| `selection_missing` | Selected window unavailable | Выбранное окно недоступно | Macro recorder | |
+| `rec_badge` | REC | ЗАП | Macro recorder | |
+| `play_badge` | PLAY | ВОСПР | Macro recorder | |
+| `click_badge` | CLICK | КЛИК | Macro recorder | |
+| `all_files` | All files | Все файлы | Macro recorder | |
+| `shortcut_filter` | Windows Shortcut | Ярлык Windows | Macro recorder | |
+| `theme_filter` | Theme JSON | Тема JSON | Macro recorder | |
+| `input_failed` | Input failed. Check held keys and buttons. | Ошибка ввода. Проверьте нажатые клавиши и кнопки. | Macro recorder | |
 
 ---
 
@@ -197,4 +258,4 @@ If you're creating a translation for another language, this table shows you wher
 1. Save your translated words into a UTF-8 `.json` file (e.g. `es.json` or `de.json`).
 2. Open OntyTask and click **Menu -> Language -> Import translation JSON...**.
 3. Choose your file to test it immediately.
-4. Share it on our [GitHub Issues](https://github.com/Agzes/OntyTask/issues/new?template=translations.yml)!
+4. Share the translation in the issue tracker for this repository.

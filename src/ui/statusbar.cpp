@@ -109,7 +109,7 @@ static RECT HomeRect() {
 static void HoverPoll() {
   if (!g_sb || g_alpha == 0)
     return;
-  if (!g_cfg.statusbarShow) {
+  if (!StatusBarEnabled()) {
     ShowWindow(g_sb, SW_HIDE);
     return;
   }
@@ -254,6 +254,8 @@ static void Ensure() {
 }
 
 void StatusShow(const wchar_t *msg, UINT ms) {
+  if (g_state.load() == ST_REC && g_persistent && !g_cfg.statusbarShow)
+    return;
   if (!g_cfg.statusbarShow) {
     if (g_sb && IsWindow(g_sb))
       ShowWindow(g_sb, SW_HIDE);
@@ -276,7 +278,7 @@ void StatusShow(const wchar_t *msg, UINT ms) {
 }
 
 void StatusPersistent(const wchar_t *msg) {
-  if (!g_cfg.statusbarShow) {
+  if (!StatusBarEnabled()) {
     if (g_sb && IsWindow(g_sb))
       ShowWindow(g_sb, SW_HIDE);
     return;

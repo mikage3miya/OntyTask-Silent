@@ -49,7 +49,8 @@ HANDLE Engine_AcquireActivity() {
 }
 
 static void ReleaseActivity() {
-  CloseHandle(g_engineActivity);
+  if (g_engineActivity)
+    CloseHandle(g_engineActivity);
   g_engineActivity = nullptr;
 }
 static HHOOK g_kbHook = nullptr;
@@ -87,7 +88,7 @@ bool Engine_ApplyTargetUpdates() {
 }
 
 static void FailTarget(const wchar_t *reason) {
-  g_targetError = L"Step " + std::to_wstring(g_step) + L": " + reason;
+  g_targetError = L(L_STEP_PREFIX) + std::to_wstring(g_step) + L": " + reason;
   g_targetFailed = true;
 }
 static UINT g_recordSectionDpi = 0;
@@ -883,7 +884,7 @@ bool Engine_Record() {
   if (guarded && (!fg || OwnWindow(fg) || (windowRelative && !dpi) ||
                   !(multiWindow ? DescribeRecordingWindow(fg, target) : DescribeWindow(fg, target)) ||
                   fg != GetForegroundWindow())) {
-    StatusShow(L"Focus the target window and use the recording hotkey.", 3500);
+    StatusShow(L(L_FOCUS_RECORD), 3500);
     return false;
   }
   g_engineActivity = Engine_AcquireActivity();
@@ -1058,7 +1059,7 @@ static bool PlayClientMouse(const MAc &event) {
       !GetClipCursor(&clip) || !PtInRect(&clip, point) ||
       width <= 0 || width > 65536 || height <= 0 || height > 65536 ||
       point.x < left || point.x - left >= width || point.y < top || point.y - top >= height) {
-    FailTarget(L"Mouse point outside or covered");
+    FailTarget(L(L_POINT_BLOCKED));
     return false;
   }
   auto normalize = [](LONG position, int origin, int span) {
@@ -1098,14 +1099,22 @@ static void SendKey(BYTE vk, bool down, DWORD flags, WORD scan) {
 }
 
 static void ReleaseAll() {
-  for (int i = 0; i < 5; ++i)
-    if (g_playBtnDown[i])
-      SetButton(i, false);
-  for (int i = 1; i < 256; ++i)
-    if (g_playKeys[i].down)
-      SendKey(static_cast<BYTE>(i), false, g_playKeys[i].flags, g_playKeys[i].scan);
-  memset(g_playKeys, 0, sizeof(g_playKeys));
-  memset(g_playBtnDown, 0, sizeof(g_playBtnDown));
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    bool pending = false;
+    for (int i = 0; i < 5; ++i) {
+      if (g_playBtnDown[i])
+        SetButton(i, false);
+      pending |= g_playBtnDown[i];
+    }
+    for (int i = 1; i < 256; ++i) {
+      auto &key = g_playKeys[i];
+      if (key.down)
+        SendKey(static_cast<BYTE>(i), false, key.flags, key.scan);
+      pending |= key.down;
+    }
+    if (!pending) return;
+    if (attempt < 2) Sleep(10);
+  }
 }
 
 static LRESULT CALLBACK PlayMsProc(int code, WPARAM w, LPARAM l) {
@@ -1147,7 +1156,7 @@ static bool CheckPanic() {
     if (foreground == g_playTarget && !IsIconic(foreground))
       GetWindowThreadProcessId(foreground, &pid);
     if (pid != g_playTargetPid) {
-      FailTarget(L"Target lost focus");
+      FailTarget(L(L_FOCUS_LOST));
       return true;
     }
   }
@@ -1163,7 +1172,7 @@ static bool CheckInputWindow() {
     return false;
   if (g_playWindowRule && !g_playWindowRule->workbook.empty() &&
       !MatchesWindow(g_playTarget, *g_playWindowRule)) {
-    FailTarget(L"Workbook unavailable or changed");
+    FailTarget(L(L_BOOK_CHANGED));
     return false;
   }
   return !CheckPanic();
@@ -1177,21 +1186,30 @@ static const wchar_t *TryWindow(const MAc &event, const WindowTarget &rule, bool
   const ULONGLONG deadline = GetTickCount64() + event.timeout;
   const bool activate = manual || event.type != A_WAIT_WINDOW;
   auto &binding = g_bindings[event.window.get()];
+  SetWindowQueryLimits(deadline, CheckPanic);
+  struct ResetDeadline {
+    ~ResetDeadline() { SetWindowQueryLimits(0, CheckPanic); }
+  } resetDeadline;
   ULONGLONG nextAttempt = 0;
-  const wchar_t *reason = L"No matching window";
+  const wchar_t *reason = L(L_MISSING_WINDOW);
   do {
     if (CheckPanic())
-      return L"Stopped";
+      return L(L_ST_PLAYSTOP);
     if (binding.first && (WindowInstance(binding.first) != binding ||
                           !MatchesWindow(binding.first, rule))) {
       binding = {};
       if (manual)
-        return L"Selected window changed";
+        return L(L_SELECTION_CHANGED);
     }
     if (!binding.first) {
-      WindowMatch match = FindWindowTarget(rule);
+      WindowExclusions excluded;
+      if (!rule.id.empty())
+        for (const auto &[other, instance] : g_bindings)
+          if (!other->id.empty() && other->id != rule.id && instance.first)
+            excluded.insert(instance);
+      WindowMatch match = FindWindowTarget(rule, excluded);
       if (match.ambiguous)
-        return L"Multiple matching windows";
+        return L(L_AMBIGUOUS_WINDOW);
       if (match.window)
         binding = WindowInstance(match.window);
     }
@@ -1205,9 +1223,9 @@ static const wchar_t *TryWindow(const MAc &event, const WindowTarget &rule, bool
       g_playClientDpi = event.clientDpi;
       return nullptr;
     }
-    reason = !window ? L"No matching window" :
-             !activate ? L"Waiting for foreground timed out" :
-             IsIconic(window) ? L"Window still minimized" : L"Could not activate window";
+    reason = !window ? L(L_MISSING_WINDOW) :
+             !activate ? L(L_WAIT_TIMEOUT) :
+             IsIconic(window) ? L(L_STILL_MINIMIZED) : L(L_ACTIVATION_FAILED);
     if (activate && window && GetTickCount64() >= nextAttempt) {
       if (IsIconic(window))
         ShowWindowAsync(window, SW_RESTORE);
@@ -1236,7 +1254,7 @@ static bool SelectPlaybackWindow(const MAc &event) {
       return false;
     }
     WindowRecovery request;
-    request.message = L"Step " + std::to_wstring(g_step) + L"  " + rule.id + L": " + reason +
+    request.message = L(L_STEP_PREFIX) + std::to_wstring(g_step) + L"  " + rule.id + L": " + reason +
                       L"\r\n" + rule.process + L"  " +
                       (rule.recordedTitle.empty() ? rule.title : rule.recordedTitle);
     g_recovering = true;
@@ -1259,7 +1277,7 @@ static bool SelectPlaybackWindow(const MAc &event) {
     }
     if (WindowInstance(request.selected) != chosen ||
         !DescribeRecordingWindow(request.selected, selected)) {
-      FailTarget(L"Selected window unavailable");
+      FailTarget(L(L_SELECTION_MISSING));
       return false;
     }
     selected.id = key->id;
@@ -1298,6 +1316,7 @@ static DWORD WINAPI PlayProc(LPVOID) {
   const auto &config = g_playConfig;
   int total = config.continuous ? INT_MAX : (std::max)(1, config.loops);
   double f = DelayFactor(config);
+  SetWindowQueryLimits(0, CheckPanic);
   const bool comReady = g_multiWindow && SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
   if (!PreciseSleepMs(g_startDelay))
     goto done;
@@ -1426,6 +1445,7 @@ done:
   g_playWindowRule = nullptr;
   g_bindings.clear();
   g_overrides.clear();
+  SetWindowQueryLimits(0, nullptr);
   if (comReady)
     CoUninitialize();
   ReleaseActivity();
@@ -1442,12 +1462,17 @@ static bool StartPlayback(bool headless, DWORD delay, HANDLE activity = nullptr,
     return false;
   }
   Engine_Shutdown();
-  g_engineActivity = activity ? activity : Engine_AcquireActivity();
-  if (!g_engineActivity)
+  // Headless caller owns its lock until after UnregisterHotKey.
+  if (!activity)
+    g_engineActivity = Engine_AcquireActivity();
+  if (!activity && !g_engineActivity)
     return false;
   g_playConfig = g_cfg;
   g_playAtCurrentCursor = g_currentCursor;
   g_startDelay = delay;
+  // Never release keys from an earlier run in a new foreground window.
+  std::fill_n(g_playKeys, 256, HeldKey{});
+  std::fill_n(g_playBtnDown, 5, false);
   g_inputFailed = false;
   g_targetFailed = false;
   g_targetError.clear();
@@ -1503,7 +1528,7 @@ bool Engine_Play(RecoveryPrompt prompt) {
   if (StartPlayback(false, 0, nullptr, prompt))
     return true;
   if (Engine_TargetFailed())
-    StatusShow(L"Focus the matching window and use the playback hotkey.", 3500);
+    StatusShow(L(L_FOCUS_PLAY), 3500);
   return false;
 }
 
@@ -1536,6 +1561,7 @@ int Engine_PlayOnce(DWORD delay) {
   if (Engine_TargetFailed())
     result = 5;
   UnregisterHotKey(nullptr, hotkey);
+  CloseHandle(activity);
   return result;
 }
 
@@ -1737,6 +1763,8 @@ bool Engine_ToJson(std::string &outJson, bool pretty) {
     spv = (double)g_cfg.speed;
   else if (g_cfg.speed == 999)
     spv = g_cfg.speedCustom;
+  if (!std::isfinite(spv) || spv < 0 || spv > 1000 || (spv > 0 && spv < 0.01))
+    return false;
   char num[32];
   const char *fieldBreak = pretty ? "\r\n  " : "";
   std::string s = "{";
@@ -1748,9 +1776,11 @@ bool Engine_ToJson(std::string &outJson, bool pretty) {
     sprintf_s(num, "%d", (int)spv);
     s += num;
   } else {
-    sprintf_s(num, "%g", spv);
+    sprintf_s(num, "%.17g", spv);
     s += num;
   }
+  if (g_cfg.speed == 999 && spv == 100)
+    s += ",\"exactSpeed\":true";
   sprintf_s(num, "%d", g_cfg.loops);
   s += std::string(",") + fieldBreak + "\"loops\":" + num;
   s += std::string(",") + fieldBreak + "\"continuous\":" +
@@ -1847,7 +1877,7 @@ bool Engine_Save(const wchar_t *path) {
   return json::WriteTextFile(path, s);
 }
 
-bool Engine_FromJson(const std::string &bytes) {
+bool Engine_FromJson(const std::string &bytes, bool editing) {
   if (g_state.load() != ST_IDLE || bytes.size() > 32u * 1024 * 1024)
     return false;
   std::wstring src = json::ToWide(bytes);
@@ -1859,6 +1889,7 @@ bool Engine_FromJson(const std::string &bytes) {
   if (syntax.p != syntax.e || !json::Eat(j, L'{'))
     return false;
   std::vector<MAc> tmp;
+  bool exactSpeed = false;
   int newSpeed = -10, newLoops = -1, newCont = -1;
   int onty = 0;
   bool hasEvents = false, currentCursor = false, guardedEvents = false, hasTarget = false;
@@ -1879,6 +1910,8 @@ bool Engine_FromJson(const std::string &bytes) {
         return false;
       if (onty || (v != 1 && v != 2 && v != 3 && v != 4)) return false;
       onty = (int)v;
+    } else if (key == L"exactSpeed") {
+      if (!json::Bool(j, exactSpeed)) return false;
     } else if (key == L"speed") {
       double v;
       if (!json::Num(j, v))
@@ -2147,7 +2180,7 @@ bool Engine_FromJson(const std::string &bytes) {
           return false;
         a.hasPosition = hasX;
         if (a.type == A_MOVE && hasP && pts.empty()) {
-          if (a.x || a.y || isRel) {
+          if (hasX || isRel) {
             if (++pathPoints > MAX_PATH_POINTS || a.x < -32768 || a.x > 32767 ||
                 a.y < -32768 || a.y > 32767 || a.delay > 65535) return false;
             pts.push_back({(WORD)(SHORT)a.x, (WORD)(SHORT)a.y});
@@ -2195,7 +2228,7 @@ bool Engine_FromJson(const std::string &bytes) {
   }
   json::Ws(j);
   const bool multiWindow = onty == 4;
-  if (!onty || !hasEvents || j.p != j.e || (onty == 3) != hasTarget ||
+  if ((!editing && tmp.empty()) || !onty || !hasEvents || j.p != j.e || (onty == 3) != hasTarget ||
       (onty >= 3) != guardedEvents || (hasTarget && !target.workbook.empty()) ||
       (clientDpi && (!hasTarget || currentCursor)) ||
       (multiWindow && (currentCursor || tmp.empty() || !IsWindowAction(tmp.front().type))))
@@ -2222,6 +2255,10 @@ bool Engine_FromJson(const std::string &bytes) {
       return false;
     }
   }
+  if (exactSpeed && newSpeed == 100) {
+    newSpeed = 999;
+    customSpeed = 100;
+  }
   if (newSpeed >= -5) {
     g_cfg.speed = newSpeed;
     g_cfg.speedCustom = customSpeed;
@@ -2235,6 +2272,8 @@ bool Engine_FromJson(const std::string &bytes) {
   g_hasMacroTarget = hasTarget;
   g_multiWindow = multiWindow;
   g_recordedDpi = clientDpi;
+  if (!editing)
+    g_targetHwnd = nullptr;
   g_events.swap(tmp);
   return true;
 }

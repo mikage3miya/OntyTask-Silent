@@ -1,9 +1,7 @@
 name: ❓ Question
-description: Ask a question about OntyTask
+description: Ask a question about OntyTask Silent
 title: "[Question]: "
 labels: ["question"]
-assignees:
-    - agzes
 body:
     - type: textarea
       id: question

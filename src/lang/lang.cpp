@@ -11,11 +11,11 @@ struct LangData {
 };
 
 static std::wstring g_tab[L_COUNT];
-static LangData g_langs[3];
+static LangData g_langs[kBuiltinLanguageCount];
 static LangData g_custom;
 static bool g_builtinsLoaded = false;
 
-static const int kLangResources[3] = {101, 102, 103};
+static const int kLangResources[kBuiltinLanguageCount] = {101, 102, 103, 104};
 
 static const char *kKeys[L_COUNT] = {
     "app",
@@ -52,7 +52,6 @@ static const char *kKeys[L_COUNT] = {
     "lang_ru",
     "lang_zh",
     "lang_import",
-    "lang_translate",
     "hotkeys",
     "hk_record",
     "hk_play",
@@ -69,12 +68,7 @@ static const char *kKeys[L_COUNT] = {
     "sb_center",
     "sb_right",
     "sb_follow_monitor",
-    "assoc_onty",
-    "assoc_success",
-    "assoc_removed",
     "topmost",
-    "update",
-    "update_available",
     "exit",
     "about",
     "status_rec_stop",
@@ -87,20 +81,15 @@ static const char *kKeys[L_COUNT] = {
     "elevated_warn",
     "elevated_cursor",
     "status_max",
-    "status_uptodate",
-    "status_updatefail",
     "status_translated",
     "status_loaded",
     "about_desc",
-    "github",
-    "license",
     "prompt_loops",
     "prompt_speed",
     "ok",
     "cancel",
     "save_fail",
     "minimize",
-    "hide",
     "settings",
     "resave",
     "saved",
@@ -109,8 +98,6 @@ static const char *kKeys[L_COUNT] = {
     "no",
     "new_macro",
     "developed",
-    "credits",
-    "donate",
     "lic_line",
     "tray_icon",
     "tray_auto",
@@ -129,13 +116,6 @@ static const char *kKeys[L_COUNT] = {
     "create_shortcut",
     "shortcut_success",
     "shortcut_fail",
-    "install_local",
-    "install_success",
-    "install_fail",
-    "uninstall_local",
-    "uninstall_confirm",
-    "uninstall_success",
-    "uninstall_fail",
     "mode",
     "mode_onty",
     "mode_clicker",
@@ -197,6 +177,87 @@ static const char *kKeys[L_COUNT] = {
     "scale",
     "progress",
     "eta",
+    "edit_events",
+    "play_cursor",
+    "desktop",
+    "guarded",
+    "relative_window",
+    "multi_window",
+    "record_target",
+    "target_menu",
+    "stop_focus",
+    "export_link",
+    "need_launcher",
+    "link_title",
+    "focus_record",
+    "focus_play",
+    "changed_dpi",
+    "target_caption",
+    "step_label",
+    "timeout_label",
+    "shared_rules",
+    "process_label",
+    "class_label",
+    "path_label",
+    "exact_label",
+    "contains_label",
+    "workbook_label",
+    "view_label",
+    "workbook_help",
+    "open_windows",
+    "refresh",
+    "pick_window",
+    "test_match",
+    "test_all",
+    "activate",
+    "apply",
+    "recover_caption",
+    "update_target",
+    "retry",
+    "resume",
+    "editor_caption",
+    "editor_help",
+    "options_caption",
+    "options_help",
+    "repeat_label",
+    "delay_label",
+    "continue_btn",
+    "invalid_events",
+    "large_macro",
+    "invalid_options",
+    "invalid_timeout",
+    "invalid_view",
+    "invalid_book",
+    "need_rule",
+    "step_prefix",
+    "many_matches",
+    "no_match",
+    "unique_prefix",
+    "activation_suffix",
+    "switch_action",
+    "wait_action",
+    "activate_action",
+    "choose_window",
+    "closed_window",
+    "restore_window",
+    "check_rules",
+    "point_blocked",
+    "focus_lost",
+    "book_changed",
+    "missing_window",
+    "selection_changed",
+    "ambiguous_window",
+    "wait_timeout",
+    "still_minimized",
+    "activation_failed",
+    "selection_missing",
+    "rec_badge",
+    "play_badge",
+    "click_badge",
+    "all_files",
+    "shortcut_filter",
+    "theme_filter",
+    "input_failed",
 };
 
 static bool ReadResourceText(int id, std::string &out) {
@@ -288,7 +349,7 @@ static void LoadBuiltins() {
   if (g_builtinsLoaded)
     return;
   g_builtinsLoaded = true;
-  for (int i = 0; i < 3; i++)
+  for (int i = 0; i < kBuiltinLanguageCount; i++)
     LoadBuiltin(i, kLangResources[i]);
 }
 
@@ -306,13 +367,7 @@ static void ApplyLang(const LangData &data) {
 const wchar_t *L(int id) { return g_tab[id].c_str(); }
 
 static std::wstring CustomLangPath() {
-  wchar_t p[MAX_PATH];
-  GetModuleFileNameW(nullptr, p, MAX_PATH);
-  wchar_t *s = wcsrchr(p, L'\\');
-  if (s)
-    *(s + 1) = 0;
-  lstrcatW(p, L"OntyTask.lang.json");
-  return p;
+  return AppFilePath(L"OntyTask.lang.json");
 }
 
 void LangInit() {
@@ -320,9 +375,10 @@ void LangInit() {
   if (g_cfg.lang == 0) {
     if (LangImport(CustomLangPath().c_str()))
       return;
-    g_cfg.lang = 1;
+    g_cfg.lang = kDefaultLanguage;
   }
-  int index = (g_cfg.lang >= 1 && g_cfg.lang <= 3) ? g_cfg.lang - 1 : 0;
+  int index = (g_cfg.lang >= 1 && g_cfg.lang <= kBuiltinLanguageCount)
+                  ? g_cfg.lang - 1 : kDefaultLanguage - 1;
   ApplyLang(g_langs[index]);
 }
 
@@ -343,10 +399,11 @@ bool LangImport(const wchar_t *path) {
   }
   if (!any)
     return false;
+  std::wstring customPath = CustomLangPath();
+  if (customPath.empty() || (_wcsicmp(path, customPath.c_str()) != 0 &&
+                             !CopyFileW(path, customPath.c_str(), FALSE)))
+    return false;
   g_custom = data;
   ApplyLang(g_custom);
-  std::wstring customPath = CustomLangPath();
-  if (_wcsicmp(path, customPath.c_str()) != 0)
-    CopyFileW(path, customPath.c_str(), FALSE);
   return true;
 }

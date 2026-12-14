@@ -11,6 +11,7 @@
 101 RCDATA "..\\translations\\en.json"
 102 RCDATA "..\\translations\\ru.json"
 103 RCDATA "..\\translations\\zh-CN.json"
+104 RCDATA "..\\translations\\ja.json"
 
 #include "ui/macro_resources.h"
 
@@ -19,28 +20,28 @@ STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Window targets"
 FONT 9, "Segoe UI"
 BEGIN
-    LTEXT "Step / target / recorded title", -1, 9, 7, 350, 10
+    LTEXT "Step / target / recorded title", IDC_STEP_LABEL, 9, 7, 350, 10
     COMBOBOX IDC_STEP, 9, 20, 367, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     COMBOBOX IDC_ACTION, 9, 41, 160, 65, CBS_DROPDOWNLIST | WS_TABSTOP
-    LTEXT "Timeout (ms)", -1, 210, 43, 78, 10
+    LTEXT "Timeout (ms)", IDC_TIMEOUT_LABEL, 210, 43, 78, 10
     EDITTEXT IDC_TIMEOUT, 291, 41, 85, 14, ES_NUMBER
-    GROUPBOX "Shared rules for this target ID (blank = ignore)", -1, 9, 61, 367, 118
-    LTEXT "Process", -1, 16, 78, 58, 10
+    GROUPBOX "Shared rules for this target ID (blank = ignore)", IDC_SHARED_RULES, 9, 61, 367, 118
+    LTEXT "Process", IDC_PROCESS_LABEL, 16, 78, 58, 10
     EDITTEXT IDC_PROCESS, 76, 75, 106, 14, ES_AUTOHSCROLL
-    LTEXT "Class", -1, 192, 78, 43, 10
+    LTEXT "Class", IDC_CLASS_LABEL, 192, 78, 43, 10
     EDITTEXT IDC_CLASS, 237, 75, 131, 14, ES_AUTOHSCROLL
-    LTEXT "EXE path", -1, 16, 95, 59, 10
+    LTEXT "EXE path", IDC_PATH_LABEL, 16, 95, 59, 10
     EDITTEXT IDC_PATH, 76, 92, 292, 14, ES_AUTOHSCROLL
-    LTEXT "Exact title", -1, 16, 112, 59, 10
+    LTEXT "Exact title", IDC_EXACT_LABEL, 16, 112, 59, 10
     EDITTEXT IDC_EXACT, 76, 109, 292, 14, ES_AUTOHSCROLL
-    LTEXT "Title contains", -1, 16, 129, 59, 10
+    LTEXT "Title contains", IDC_CONTAINS_LABEL, 16, 129, 59, 10
     EDITTEXT IDC_CONTAINS, 76, 126, 292, 14, ES_AUTOHSCROLL
-    LTEXT "Workbook", -1, 16, 146, 59, 10
+    LTEXT "Workbook", IDC_WORKBOOK_LABEL, 16, 146, 59, 10
     EDITTEXT IDC_BOOK, 76, 143, 220, 14, ES_AUTOHSCROLL
-    LTEXT "View", -1, 301, 146, 25, 10
+    LTEXT "View", IDC_VIEW_LABEL, 301, 146, 25, 10
     EDITTEXT IDC_VIEW, 327, 143, 41, 14, ES_NUMBER
-    LTEXT "Use a local workbook path. View number is optional.", -1, 76, 161, 290, 11
-    LTEXT "Open windows", -1, 9, 186, 340, 10
+    LTEXT "Use a local workbook path. View number is optional.", IDC_WORKBOOK_HELP, 76, 161, 290, 11
+    LTEXT "Open windows", IDC_OPEN_WINDOWS, 9, 186, 340, 10
     COMBOBOX IDC_WINDOWS, 9, 198, 367, 115, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     PUSHBUTTON "Refresh", IDC_REFRESH, 9, 219, 55, 15
     PUSHBUTTON "Use selected", IDC_PICK, 68, 219, 73, 15
@@ -72,7 +73,7 @@ STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Edit macro events"
 FONT 9, "Segoe UI"
 BEGIN
-    LTEXT "Edit the event array in order. The field t is the delay in milliseconds.", -1, 8, 8, 408, 11
+    LTEXT "Edit the event array in order. The field t is the delay in milliseconds.", IDC_EDITOR_HELP, 8, 8, 408, 11
     EDITTEXT IDC_MACRO_JSON, 8, 23, 409, 224, ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | ES_WANTRETURN | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP
     DEFPUSHBUTTON "Apply", IDOK, 307, 254, 52, 14
     PUSHBUTTON "Cancel", IDCANCEL, 365, 254, 52, 14
@@ -83,42 +84,18 @@ STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Shortcut playback options"
 FONT 9, "Segoe UI"
 BEGIN
-    LTEXT "Leave blank to use the macro or playback defaults.", -1, 8, 8, 216, 11
-    LTEXT "Speed", -1, 8, 27, 82, 12
+    LTEXT "Leave blank to use the macro or playback defaults.", IDC_OPTIONS_HELP, 8, 8, 216, 11
+    LTEXT "Speed", IDC_SPEED, 8, 27, 82, 12
     EDITTEXT IDC_SHORTCUT_SPEED, 106, 25, 118, 13, ES_AUTOHSCROLL | WS_TABSTOP
-    LTEXT "Repeats", -1, 8, 45, 82, 12
+    LTEXT "Repeats", IDC_REPEAT_LABEL, 8, 45, 82, 12
     EDITTEXT IDC_SHORTCUT_REPEAT, 106, 43, 118, 13, ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP
-    LTEXT "Start delay (ms)", -1, 8, 63, 82, 12
+    LTEXT "Start delay (ms)", IDC_DELAY_LABEL, 8, 63, 82, 12
     EDITTEXT IDC_SHORTCUT_DELAY, 106, 61, 118, 13, ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP
     DEFPUSHBUTTON "Continue", IDOK, 114, 82, 52, 14
     PUSHBUTTON "Cancel", IDCANCEL, 172, 82, 52, 14
 END
 
-1 VERSIONINFO
- FILEVERSION 0,2,0,0
- PRODUCTVERSION 0,2,0,0
- FILEFLAGSMASK 0x3fL
- FILEFLAGS 0x0L
- FILEOS 0x40004L
- FILETYPE 0x1L
- FILESUBTYPE 0x0L
-BEGIN
-    BLOCK "StringFileInfo"
-    BEGIN
-        BLOCK "040904b0"
-        BEGIN
-            VALUE "CompanyName", "Agzes"
-            VALUE "FileDescription", "OntyTask - lightweight macro recorder"
-            VALUE "FileVersion", "0.2.0.0"
-            VALUE "InternalName", "OntyTask"
-            VALUE "LegalCopyright", "GNU General Public License v3.0"
-            VALUE "OriginalFilename", "OntyTask.exe"
-            VALUE "ProductName", "OntyTask"
-            VALUE "ProductVersion", "0.2.0.0"
-        END
-    END
-    BLOCK "VarFileInfo"
-    BEGIN
-        VALUE "Translation", 0x409, 0x04b0
-    END
-END
+#define ONTY_DESCRIPTION "OntyTask Silent macro recorder and player"
+#define ONTY_INTERNAL_NAME "OntyTask"
+#define ONTY_FILENAME "OntyTask.exe"
+#include "version.rc2"

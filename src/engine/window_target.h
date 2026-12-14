@@ -1,6 +1,8 @@
 ﻿#pragma once
 
 #include <string>
+#include <set>
+#include <utility>
 #include <windows.h>
 
 struct WindowTarget {
@@ -23,6 +25,9 @@ struct WindowMatch {
   HWND window = nullptr;
   bool ambiguous = false;
 };
-WindowMatch FindWindowTarget(const WindowTarget &target);
+using WindowExclusions = std::set<std::pair<HWND, DWORD>>;
+WindowMatch FindWindowTarget(const WindowTarget &target, const WindowExclusions &excluded = {});
+// Bounds synchronous Excel lookups on the current playback thread.
+void SetWindowQueryLimits(ULONGLONG deadline, bool (*cancelled)());
 bool ClientPointAt(HWND window, POINT screenPoint, POINT &clientPoint);
 bool ScreenPointFor(HWND window, POINT clientPoint, UINT recordedDpi, POINT &screenPoint);

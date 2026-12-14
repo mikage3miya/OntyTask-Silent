@@ -1,0 +1,8 @@
+﻿#include <winres.h>
+
+1 ICON "assets\\logo.play.dark.ico"
+
+#define ONTY_DESCRIPTION "OntyTask Silent playback launcher"
+#define ONTY_INTERNAL_NAME "OntyLaunch"
+#define ONTY_FILENAME "OntyLaunch.exe"
+#include "version.rc2"

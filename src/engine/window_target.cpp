@@ -1,6 +1,9 @@
 ﻿#include "engine/window_target.h"
 
 #include <oleacc.h>
+#include <atomic>
+#include <future>
+#include <thread>
 #include <wrl/client.h>
 
 using Microsoft::WRL::ComPtr;
@@ -110,10 +113,62 @@ static std::wstring ExcelWorkbook(IDispatch *view) {
   return result;
 }
 
+static thread_local ULONGLONG queryDeadline;
+static thread_local bool (*queryCancelled)();
+
+void SetWindowQueryLimits(ULONGLONG deadline, bool (*cancelled)()) {
+  queryDeadline = deadline;
+  queryCancelled = cancelled;
+}
+
+struct WorkbookInfo {
+  std::wstring path;
+  unsigned number = 0;
+};
+
+// An unresponsive COM server must never hold the input thread or accumulate
+// background calls. Only the helper owns COM objects, never caller memory.
+static WorkbookInfo QueryWorkbook(HWND window) {
+  static std::atomic<bool> busy{false};
+  const auto end = queryDeadline ? queryDeadline : GetTickCount64() + 1500;
+  auto expired = [&] {
+    return GetTickCount64() >= end || (queryCancelled && queryCancelled());
+  };
+  if (expired() || busy.exchange(true)) return {};
+  std::future<WorkbookInfo> result;
+  try {
+    std::packaged_task<WorkbookInfo()> task([window] {
+      struct ResetBusy { ~ResetBusy() { busy = false; } } reset;
+      WorkbookInfo info;
+      if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
+        struct Cleanup { ~Cleanup() { CoUninitialize(); } } cleanup;
+        auto view = ExcelView(window);
+        if (view) {
+          info.path = ExcelWorkbook(view.Get());
+          info.number = ExcelViewNumber(view.Get());
+        }
+      }
+      return info;
+    });
+    result = task.get_future();
+    std::thread(std::move(task)).detach();
+  } catch (...) {
+    busy = false;
+    return {};
+  }
+  while (!expired()) {
+    if (result.wait_for(std::chrono::milliseconds(10)) == std::future_status::ready) {
+      if (expired()) break;
+      try { return result.get(); } catch (...) { return {}; }
+    }
+  }
+  return {};
+}
+
 static bool MatchesWorkbook(HWND window, const WindowTarget &target) {
-  auto view = ExcelView(window);
-  return view && (!target.excelWindow || ExcelViewNumber(view.Get()) == target.excelWindow) &&
-         !_wcsicmp(ExcelWorkbook(view.Get()).c_str(), target.workbook.c_str());
+  auto info = QueryWorkbook(window);
+  return (!target.excelWindow || info.number == target.excelWindow) &&
+         !_wcsicmp(info.path.c_str(), target.workbook.c_str());
 }
 
 bool DescribeRecordingWindow(HWND window, WindowTarget &target) {
@@ -127,23 +182,11 @@ bool DescribeRecordingWindow(HWND window, WindowTarget &target) {
   target.recordedTitle.resize(GetWindowTextW(window, target.recordedTitle.data(),
                                              static_cast<int>(target.recordedTitle.size())));
   if (!_wcsicmp(target.process.c_str(), L"EXCEL.EXE")) {
-    HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    if (SUCCEEDED(initialized) || initialized == RPC_E_CHANGED_MODE) {
-      {
-        auto view = ExcelView(window);
-        if (view) {
-          auto path = ExcelWorkbook(view.Get());
-          if (path.size() >= 4 && path[1] == L':' && path[2] == L'\\') {
-            target.workbook = std::move(path);
-            target.excelWindow = ExcelViewNumber(view.Get());
-          }
-        }
-      }
-      if (SUCCEEDED(initialized))
-        CoUninitialize();
+    auto info = QueryWorkbook(window);
+    if (info.path.size() >= 4 && info.path[1] == L':' && info.path[2] == L'\\') {
+      target.workbook = std::move(info.path);
+      target.excelWindow = info.number;
     }
-    if (!target.workbook.empty())
-      return true;
   }
   return true;
 }
@@ -170,16 +213,23 @@ bool MatchesWindow(HWND window, const WindowTarget &target) {
   return target.workbook.empty() || MatchesWorkbook(window, target);
 }
 
-WindowMatch FindWindowTarget(const WindowTarget &target) {
+WindowMatch FindWindowTarget(const WindowTarget &target, const WindowExclusions &excluded) {
   struct Search {
     const WindowTarget &target;
+    const WindowExclusions &excluded;
     WindowMatch result;
-  } search{target, {}};
+  } search{target, excluded, {}};
   EnumWindows([](HWND window, LPARAM context) -> BOOL {
     auto &search = *reinterpret_cast<Search *>(context);
     DWORD pid = 0;
     GetWindowThreadProcessId(window, &pid);
-    if (!pid || pid == GetCurrentProcessId() || !MatchesWindow(window, search.target))
+    if ((queryDeadline && GetTickCount64() >= queryDeadline) ||
+        (queryCancelled && queryCancelled())) {
+      search.result = {};
+      return FALSE;
+    }
+    if (!pid || pid == GetCurrentProcessId() || search.excluded.count({window, pid}) ||
+        !MatchesWindow(window, search.target))
       return TRUE;
     if (!search.result.window) {
       search.result.window = window;

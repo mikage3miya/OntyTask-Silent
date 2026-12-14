@@ -1,24 +1,11 @@
-<div align="center">
-    <img src="https://raw.githubusercontent.com/Agzes/OntyTask/main/assets/readme/OntyTask.png" height="128" alt="OntyTask Logo"/>
-    <br>
-    <h1>OntyTask {{VERSION}} <!-- - Main change --></h1>
-    <p><b>A fresh, modern, and open-source successor to TinyTask for Windows & 3D Games.</b></p>
-</div>
+# OntyTask Silent {{VERSION}}
 
----
+Portable macro recorder and silent player for Windows x64.
 
-> [!NOTE]
-> **Security Notice:** OntyTask does **NOT** operate any standalone website or third-party download portal. <br> Always download binaries exclusively from official [GitHub Releases](https://github.com/Agzes/OntyTask/releases).
+- Record mouse and keyboard actions across windows.
+- Run saved macros from shortcuts or Stream Deck using the built-in **System → Open** action.
+- Choose English, Japanese, Simplified Chinese, or Russian in the language menu.
 
----
+Extract the ZIP and keep `OntyTask.exe` and `OntyLaunch.exe` together. Start `OntyTask.exe` to record a macro. Press **Ctrl+Alt+Esc** to stop silent playback.
 
-## Changelog
-
-<!-- changes here -->
-
----
-
-<div align="center">
-    <b>OntyTask</b> - <i>Licensed under GNU General Public License v3.0</i><br>
-    Developed with ❤️ by <a href="https://github.com/Agzes">@Agzes</a>
-</div>
+Based on [OntyTask by Agzes](https://github.com/Agzes/OntyTask). Distributed under GNU GPL v3.0.

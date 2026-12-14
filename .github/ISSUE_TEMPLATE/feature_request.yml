@@ -2,12 +2,10 @@ name: 💡 Feature Request
 description: Propose a new feature
 title: "[Feature]: "
 labels: ["enhancement"]
-assignees:
-    - agzes
 body:
     - type: markdown
       attributes:
-          value: "## Thank you for suggesting a new feature to help improve OntyTask!"
+          value: "## Thank you for suggesting a new feature to help improve OntyTask Silent!"
     - type: textarea
       id: problem
       attributes:

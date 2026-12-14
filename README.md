@@ -17,6 +17,8 @@
 
 ## 快速使用
 
+公开版首次启动默认使用英语。点击齿轮菜单中的 **Language → 日本語** 可切换到日语，也可选择简体中文、英语或俄语。语言选择保存在程序目录的 `OntyTask.ini` 中。
+
 1. 将 `OntyTask.exe` 和 `OntyLaunch.exe` 放在同一目录。打开 `OntyTask.exe`，录制并保存宏。
 2. 选择 **Export / rebuild Stream Deck shortcut**，按需填写速度、循环次数和启动延迟。移动部署目录后，可以选中旧的 `.lnk` 并覆盖重建。
 3. 在 Stream Deck 中添加原生 **System → Open** 动作，选择该快捷方式。
@@ -47,6 +49,8 @@ msbuild OntyTask.vcxproj /p:Configuration=Release /p:Platform=x64
 ```
 
 两个 EXE 均位于 `bin/x64/`。Release 使用静态 C++ 运行库。
+
+需要日语作为首次启动语言时，在上述命令后追加 `/p:LocalDistribution=true`。该版本输出到 `bin/x64/local/`。已有的语言设置优先于构建默认值。
 
 ## 许可证
 

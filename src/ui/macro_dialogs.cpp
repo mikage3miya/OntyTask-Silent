@@ -3,6 +3,7 @@
 #include "core/json.h"
 #include "engine/engine.h"
 #include "ui/macro_resources.h"
+#include "lang/lang.h"
 #include <cerrno>
 #include <cmath>
 
@@ -16,6 +17,10 @@ static std::wstring ControlText(HWND dialog, int id) {
 
 static INT_PTR CALLBACK MacroEditorProc(HWND dialog, UINT message, WPARAM w, LPARAM l) {
   if (message == WM_INITDIALOG) {
+    SetWindowTextW(dialog, L(L_EDITOR_CAPTION));
+    SetDlgItemTextW(dialog, IDC_EDITOR_HELP, L(L_EDITOR_HELP));
+    SetDlgItemTextW(dialog, IDOK, L(L_APPLY));
+    SetDlgItemTextW(dialog, IDCANCEL, L(L_CANCEL));
     HWND edit = GetDlgItem(dialog, IDC_MACRO_JSON);
     SendMessageW(edit, EM_SETLIMITTEXT, 32 * 1024 * 1024, 0);
     SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(ANSI_FIXED_FONT)), TRUE);
@@ -29,11 +34,11 @@ static INT_PTR CALLBACK MacroEditorProc(HWND dialog, UINT message, WPARAM w, LPA
   case IDOK:
     if (!SendDlgItemMessageW(dialog, IDC_MACRO_JSON, EM_GETMODIFY, 0, 0))
       EndDialog(dialog, IDCANCEL);
-    else if (Engine_FromJson(json::ToUtf8(ControlText(dialog, IDC_MACRO_JSON))))
+    else if (Engine_FromJson(json::ToUtf8(ControlText(dialog, IDC_MACRO_JSON)), true))
       EndDialog(dialog, IDOK);
     else
-      MessageBoxW(dialog, L"Invalid .onty JSON. Review your changes and try again.",
-                  L"Edit macro events", MB_OK | MB_ICONERROR);
+      MessageBoxW(dialog, L(L_INVALID_EVENTS),
+                  L(L_EDITOR_CAPTION), MB_OK | MB_ICONERROR);
     return TRUE;
   case IDCANCEL:
     EndDialog(dialog, IDCANCEL);
@@ -47,8 +52,8 @@ bool EditMacroEvents(HWND owner, HINSTANCE instance) {
   if (!Engine_ToJson(jsonText, true))
     jsonText = "{\r\n  \"onty\":1,\r\n  \"events\":[\r\n  ]\r\n}";
   if (jsonText.size() > 32u * 1024 * 1024) {
-    MessageBoxW(owner, L"This macro is too large for the event editor.",
-                L"Edit macro events", MB_OK | MB_ICONERROR);
+    MessageBoxW(owner, L(L_LARGE_MACRO),
+                L(L_EDITOR_CAPTION), MB_OK | MB_ICONERROR);
     return false;
   }
   std::wstring text = json::ToWide(jsonText);
@@ -73,6 +78,13 @@ static bool OptionalInteger(HWND dialog, int id, long minimum, long maximum,
 
 static INT_PTR CALLBACK ShortcutOptionsProc(HWND dialog, UINT message, WPARAM w, LPARAM l) {
   if (message == WM_INITDIALOG) {
+    SetWindowTextW(dialog, L(L_OPTIONS_CAPTION));
+    SetDlgItemTextW(dialog, IDC_OPTIONS_HELP, L(L_OPTIONS_HELP));
+    SetDlgItemTextW(dialog, IDC_SPEED, L(L_SPEED));
+    SetDlgItemTextW(dialog, IDC_REPEAT_LABEL, L(L_REPEAT_LABEL));
+    SetDlgItemTextW(dialog, IDC_DELAY_LABEL, L(L_DELAY_LABEL));
+    SetDlgItemTextW(dialog, IDOK, L(L_CONTINUE_BTN));
+    SetDlgItemTextW(dialog, IDCANCEL, L(L_CANCEL));
     SetWindowLongPtrW(dialog, DWLP_USER, l);
     return TRUE;
   }
@@ -103,9 +115,8 @@ static INT_PTR CALLBACK ShortcutOptionsProc(HWND dialog, UINT message, WPARAM w,
   }
   if (!valid || !OptionalInteger(dialog, IDC_SHORTCUT_REPEAT, 1, 99999, L" --repeat ", options) ||
       !OptionalInteger(dialog, IDC_SHORTCUT_DELAY, 0, 60000, L" --delay ", options)) {
-    MessageBoxW(dialog, L"Use 0 or 0.01-1000 for speed, 1-99999 for repeats, "
-                        L"and 0-60000 for delay. Blank fields use the defaults.",
-                L"Shortcut playback options", MB_OK | MB_ICONERROR);
+    MessageBoxW(dialog, L(L_INVALID_OPTIONS),
+                L(L_OPTIONS_CAPTION), MB_OK | MB_ICONERROR);
     return TRUE;
   }
   auto *result = reinterpret_cast<std::wstring *>(GetWindowLongPtrW(dialog, DWLP_USER));

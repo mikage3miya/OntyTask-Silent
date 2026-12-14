@@ -1,4 +1,4 @@
-name: Release OntyTask
+name: Release OntyTask Silent
 
 on:
     push:
@@ -40,8 +40,8 @@ jobs:
                     3) SUFFIX="-rc.$NUM" ;;
                     *) SUFFIX="" ;;
                   esac
-                  TAG="v.$MAJOR.$MINOR.$PATCH$SUFFIX"
-                  DISPLAY="v${TAG#v.}"
+                  TAG="v$MAJOR.$MINOR.$PATCH$SUFFIX"
+                  DISPLAY="$TAG"
                   echo "tag=$TAG" >> "$GITHUB_OUTPUT"
                   echo "display=$DISPLAY" >> "$GITHUB_OUTPUT"
                   echo "Derived tag: $TAG"

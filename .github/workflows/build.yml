@@ -1,4 +1,4 @@
-name: Build OntyTask
+name: Build OntyTask Silent
 
 on:
     push:

@@ -61,7 +61,7 @@ OntyTask.exe "C:\Macros\Macro01.onty" --validate-only
 
 退出码为 0 成功、1 参数错误、2 文件不可用、3 格式无效或事件为空、4 输入活动占用、6 启动或注入失败、7 已取消、8 紧停不可用。文件转发给已有 GUI 时，4 也可表示拒绝或超时。
 
-真实键鼠、业务窗口、物理紧停、目标机网络观察及 Stream Deck 实体按键按 [人工测试计划](docs/MANUAL_TEST_PLAN.md) 验收。当前指针模式、可选目标窗口校验和事件编辑属于后续功能。
+真实键鼠、应用窗口、紧急停止、离线运行及 Stream Deck 实体按键的验收步骤见[人工测试计划](docs/MANUAL_TEST_PLAN.md)。
 
 ### 修复版验证
 

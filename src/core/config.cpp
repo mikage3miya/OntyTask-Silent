@@ -1,5 +1,8 @@
 ﻿#include "core/config.h"
+#include "lang/lang.h"
 #include <cstdlib>
+#include <cmath>
+#include "core/json.h"
 #include <cwchar>
 #include <shlobj.h>
 #include <string>
@@ -12,7 +15,7 @@ Config g_cfg = {};
 HWND g_hwnd = nullptr;
 HINSTANCE g_hInst = nullptr;
 
-static std::wstring IniPath() {
+std::wstring AppFilePath(const wchar_t *name) {
   std::wstring path(32768, L'\0');
   DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
   if (!length || length >= path.size())
@@ -22,7 +25,7 @@ static std::wstring IniPath() {
   if (slash == std::wstring::npos)
     return {};
   path.resize(slash + 1);
-  path += L"OntyTask.ini";
+  path += name;
   return path;
 }
 
@@ -62,7 +65,7 @@ static int GetSystemDefaultTheme() {
 }
 
 void ConfigLoad() {
-  std::wstring ini = IniPath();
+  std::wstring ini = AppFilePath(L"OntyTask.ini");
   g_cfg.x = GetPrivateProfileIntW(L"OntyTask", L"window_x", -1, ini.c_str());
   g_cfg.y = GetPrivateProfileIntW(L"OntyTask", L"window_y", -1, ini.c_str());
   g_cfg.speed = GetPrivateProfileIntW(L"OntyTask", L"speed", 1, ini.c_str());
@@ -73,7 +76,10 @@ void ConfigLoad() {
     for (int i = 0; spCustBuf[i]; i++)
       if (spCustBuf[i] == L',')
         spCustBuf[i] = L'.';
-    g_cfg.speedCustom = wcstod(spCustBuf, nullptr);
+    wchar_t *end = nullptr;
+    double speed = wcstod(spCustBuf, &end);
+    g_cfg.speedCustom = end != spCustBuf && !*end && std::isfinite(speed) &&
+                        speed >= 0.01 && speed <= 1000 ? speed : 1.0;
   } else {
     int oldVal =
         GetPrivateProfileIntW(L"OntyTask", L"speed_custom", 8, ini.c_str());
@@ -109,7 +115,7 @@ void ConfigLoad() {
   int defTheme = GetSystemDefaultTheme();
   g_cfg.theme =
       GetPrivateProfileIntW(L"OntyTask", L"theme", defTheme, ini.c_str());
-  g_cfg.lang = GetPrivateProfileIntW(L"OntyTask", L"lang", 1, ini.c_str());
+  g_cfg.lang = GetPrivateProfileIntW(L"OntyTask", L"lang", kDefaultLanguage, ini.c_str());
   g_cfg.statusbarTop =
       GetPrivateProfileIntW(L"OntyTask", L"statusbar_top", 1, ini.c_str());
   g_cfg.statusbarShow =
@@ -270,8 +276,8 @@ void ConfigLoad() {
       GetPrivateProfileIntW(L"OntyTask", L"ui_scale", 100, ini.c_str());
   if (g_cfg.uiScale < 100 || g_cfg.uiScale > 200)
     g_cfg.uiScale = 100;
-  if (g_cfg.lang < 0 || g_cfg.lang > 3)
-    g_cfg.lang = 1;
+  if (g_cfg.lang < 0 || g_cfg.lang > kBuiltinLanguageCount)
+    g_cfg.lang = kDefaultLanguage;
   g_cfg.recordMods =
       GetPrivateProfileIntW(L"OntyTask", L"record_mods", -1, ini.c_str());
   g_cfg.recordVk =
@@ -312,20 +318,48 @@ void ConfigLoad() {
   }
 }
 
-void ConfigSave() {
-  std::wstring ini = IniPath();
-  if (ini.empty())
-    return;
+// Profile APIs use the system code page unless the file starts with a UTF-16 BOM.
+static bool EnsureUnicodeIni(const std::wstring &ini) {
+  std::string bytes;
+  if (GetFileAttributesW(ini.c_str()) == INVALID_FILE_ATTRIBUTES)
+    return GetLastError() == ERROR_FILE_NOT_FOUND && json::WriteTextFile(ini.c_str(), "\xff\xfe");
+  if (!json::ReadTextFile(ini.c_str(), bytes)) return false;
+  if (bytes.starts_with("\xff\xfe")) return true;
+  if (!bytes.empty()) {
+    const bool utf8 = bytes.starts_with("\xef\xbb\xbf");
+    if (utf8) bytes.erase(0, 3);
+    UINT cp = utf8 ? CP_UTF8 : CP_ACP;
+    int size = MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, bytes.c_str(), -1, nullptr, 0);
+    if (!size || bytes.find('\0') != std::string::npos) return false;
+    std::wstring text(size, 0);
+    if (!MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, bytes.c_str(), -1, text.data(), size))
+      return false;
+    if (!CopyFileW(ini.c_str(), (ini + L".bak").c_str(), TRUE) &&
+        GetLastError() != ERROR_FILE_EXISTS)
+      return false;
+    bytes.assign(reinterpret_cast<const char *>(text.data()), (size - 1) * sizeof(wchar_t));
+  }
+  return json::WriteTextFile(ini.c_str(), "\xff\xfe" + bytes);
+}
+
+bool ConfigSave() {
+  std::wstring ini = AppFilePath(L"OntyTask.ini");
+  if (ini.empty() || !EnsureUnicodeIni(ini)) return false;
+  bool ok = true;
+  auto write = [&](const wchar_t *section, const wchar_t *key, const wchar_t *value,
+                   const wchar_t *path) {
+    if (!WritePrivateProfileStringW(section, key, value, path)) ok = false;
+  };
   wchar_t b[32];
   auto w = [&](const wchar_t *k, int v) {
     swprintf_s(b, L"%d", v);
-    WritePrivateProfileStringW(L"OntyTask", k, b, ini.c_str());
+    write(L"OntyTask", k, b, ini.c_str());
   };
   w(L"window_x", g_cfg.x);
   w(L"window_y", g_cfg.y);
   w(L"speed", g_cfg.speed);
-  swprintf_s(b, L"%.4g", g_cfg.speedCustom);
-  WritePrivateProfileStringW(L"OntyTask", L"speed_custom_val", b, ini.c_str());
+  swprintf_s(b, L"%.17g", g_cfg.speedCustom);
+  write(L"OntyTask", L"speed_custom_val", b, ini.c_str());
   w(L"loops", g_cfg.loops);
   w(L"loop_delay", g_cfg.loopDelay);
   w(L"record_countdown", g_cfg.recordCountdown);
@@ -333,7 +367,7 @@ void ConfigSave() {
   w(L"continuous", g_cfg.continuous);
   w(L"topmost", g_cfg.topmost);
   w(L"theme", g_cfg.theme);
-  WritePrivateProfileStringW(L"OntyTask", L"theme_file",
+  write(L"OntyTask", L"theme_file",
                              g_cfg.themeFile.c_str(), ini.c_str());
   w(L"accent", g_cfg.accent);
   w(L"lang", g_cfg.lang);
@@ -356,8 +390,8 @@ void ConfigSave() {
       w(km, g_cfg.panicKeyMods[i]);
       w(kv, g_cfg.panicKeyVk[i]);
     } else {
-      WritePrivateProfileStringW(L"OntyTask", km, nullptr, ini.c_str());
-      WritePrivateProfileStringW(L"OntyTask", kv, nullptr, ini.c_str());
+      write(L"OntyTask", km, nullptr, ini.c_str());
+      write(L"OntyTask", kv, nullptr, ini.c_str());
     }
   }
   w(L"tray_icon", g_cfg.trayIcon);
@@ -369,7 +403,7 @@ void ConfigSave() {
   w(L"mode", g_cfg.mode);
   w(L"click_target", g_cfg.clickTarget);
   swprintf_s(b, L"%lld", g_cfg.clickInterval);
-  WritePrivateProfileStringW(L"OntyTask", L"click_interval", b, ini.c_str());
+  write(L"OntyTask", L"click_interval", b, ini.c_str());
   w(L"click_button", g_cfg.clickButton);
   w(L"click_type", g_cfg.clickType);
   w(L"click_hold", g_cfg.clickHold);
@@ -386,13 +420,14 @@ void ConfigSave() {
   w(L"record_vk", g_cfg.recordVk);
   w(L"play_mods", g_cfg.playMods);
   w(L"play_vk", g_cfg.playVk);
-  WritePrivateProfileStringW(L"OntyTask", L"record_key", nullptr, ini.c_str());
-  WritePrivateProfileStringW(L"OntyTask", L"play_key", nullptr, ini.c_str());
-  WritePrivateProfileSectionW(L"Recent", L"", ini.c_str());
+  write(L"OntyTask", L"record_key", nullptr, ini.c_str());
+  write(L"OntyTask", L"play_key", nullptr, ini.c_str());
+  if (!WritePrivateProfileSectionW(L"Recent", L"\0", ini.c_str())) ok = false;
   for (size_t i = 0; i < g_recentFiles.size(); i++) {
     wchar_t rk[16];
     swprintf_s(rk, L"recent_%zu", i);
-    WritePrivateProfileStringW(L"Recent", rk, g_recentFiles[i].c_str(),
+    write(L"Recent", rk, g_recentFiles[i].c_str(),
                                ini.c_str());
   }
+  return ok;
 }

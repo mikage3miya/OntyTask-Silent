@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include <windows.h>
 
+bool StatusBarEnabled();
 void StatusShow(const wchar_t *msg, UINT ms);
 void StatusPersistent(const wchar_t *msg);
 void StatusUpdate(const wchar_t *msg);

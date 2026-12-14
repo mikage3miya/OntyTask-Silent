@@ -20,6 +20,8 @@
   <PropertyGroup>
     <OutDir>$(ProjectDir)bin\$(PlatformShortName)\</OutDir>
     <IntDir>$(ProjectDir)build\$(PlatformShortName)\OntyLaunch\</IntDir>
+    <OutDir Condition="'$(LocalDistribution)'=='true'">$(ProjectDir)bin\$(PlatformShortName)\local\</OutDir>
+    <IntDir Condition="'$(LocalDistribution)'=='true'">$(ProjectDir)build\$(PlatformShortName)\local\OntyLaunch\</IntDir>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -36,6 +38,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="src\launcher\main.cpp" />
+    <ResourceCompile Include="src\launcher.rc" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

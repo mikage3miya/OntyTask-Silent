@@ -23,6 +23,9 @@
   <PropertyGroup>
     <OutDir>$(ProjectDir)bin\$(PlatformShortName)\</OutDir>
     <IntDir>$(ProjectDir)build\$(PlatformShortName)\</IntDir>
+    <OutDir Condition="'$(LocalDistribution)'=='true'">$(ProjectDir)bin\$(PlatformShortName)\local\</OutDir>
+    <IntDir Condition="'$(LocalDistribution)'=='true'">$(ProjectDir)build\$(PlatformShortName)\local\</IntDir>
+    <DistributionDefines Condition="'$(LocalDistribution)'=='true'">ONTY_LOCAL_DISTRIBUTION;</DistributionDefines>
     <LinkIncremental>false</LinkIncremental>
   </PropertyGroup>
   <ItemDefinitionGroup>
@@ -32,7 +35,7 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>$(DistributionDefines)WIN32;NDEBUG;_WINDOWS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <Optimization>MinSpace</Optimization>
       <LanguageStandard>stdcpp20</LanguageStandard>
@@ -72,7 +75,6 @@
     <ClCompile Include="src\ui\statusbar.cpp" />
     <ClCompile Include="src\core\config.cpp" />
     <ClCompile Include="src\lang\lang.cpp" />
-    <ClCompile Include="src\core\update.cpp" />
     <ClCompile Include="src\ui\msgbox.cpp" />
     <ClCompile Include="src\ui\macro_dialogs.cpp" />
     <ClCompile Include="src\ui\window_dialogs.cpp" />
@@ -81,7 +83,7 @@
     <ClInclude Include="src\core\config.h" />
     <ClInclude Include="src\lang\lang.h" />
     <ClInclude Include="src\core\json.h" />
-    <ClInclude Include="src\core\update.h" />
+    <ClInclude Include="src\core\version.h" />
     <ClInclude Include="src\engine\engine.h" />
     <ClInclude Include="src\engine\window_target.h" />
     <ClInclude Include="src\engine\clicker.h" />

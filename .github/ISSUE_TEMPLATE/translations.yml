@@ -2,12 +2,10 @@ name: 🌐 Language Translation
 description: Submit a new translation or language update
 title: "[i18n]: "
 labels: ["translations", "enhancement"]
-assignees:
-    - agzes
 body:
     - type: markdown
       attributes:
-          value: "## Thank you for contributing to OntyTask localization!"
+          value: "## Thank you for contributing to OntyTask Silent localization!"
     - type: input
       id: language_name
       attributes:
@@ -33,7 +31,7 @@ body:
                 "code": "xx",
                 "name": "Your Language Name",
                 "strings": {
-                  "app": "OntyTask",
+                  "app": "OntyTask Silent",
                   "record": "..."
                 }
               }

@@ -16,7 +16,17 @@ static HANDLE g_activity = nullptr;
 static ClickerParams g_params;
 static const ULONG_PTR kInjected = 0x4F4E5459;
 
-static void SendMouseAction(int button, bool down) {
+static bool SendClickInput(INPUT &input, bool release) {
+  for (int attempt = 0; attempt < (release ? 3 : 1); ++attempt) {
+    if (attempt) Sleep(10);
+    if (SendInput(1, &input, sizeof(input)) == 1) return true;
+    g_stopReason = 3;
+    g_run = false;
+  }
+  return false;
+}
+
+static bool SendMouseAction(int button, bool down) {
   INPUT in = {};
   in.type = INPUT_MOUSE;
   in.mi.dwExtraInfo = kInjected;
@@ -39,74 +49,42 @@ static void SendMouseAction(int button, bool down) {
     in.mi.dwFlags = down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
     break;
   }
-  SendInput(1, &in, sizeof(in));
+  return SendClickInput(in, !down);
 }
 
-static void SendMouseClick(int button) {
-  SendMouseAction(button, true);
-  SendMouseAction(button, false);
-}
-
-static void SendKeyEvent(WORD vk, bool up) {
-  INPUT in = {};
+static bool SendKeyEvent(WORD vk, bool up) {
+  INPUT in{};
   in.type = INPUT_KEYBOARD;
   in.ki.wVk = vk;
   in.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
-  SendInput(1, &in, sizeof(in));
+  return SendClickInput(in, up);
 }
 
-static void HoldDown(const ClickerParams &p);
-static void HoldUp(const ClickerParams &p);
+static bool WaitStop(long long ms);
 
-static void SendKeyTap(const ClickerParams &p) {
-  HoldDown(p);
-  HoldUp(p);
-}
-
-static void HoldDown(const ClickerParams &p) {
+static bool PerformClick(const ClickerParams &p) {
+  WORD held[5]{};
+  int count = 0;
   if (p.target == CLICK_TARGET_KEY) {
-    WORD mods[4] = {VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN};
-    int bits[4] = {HK_CTRL, HK_SHIFT, HK_ALT, HK_WIN};
-    for (int i = 0; i < 4; i++) {
-      if (p.keyMods & bits[i])
-        SendKeyEvent(mods[i], false);
-    }
-    SendKeyEvent((WORD)p.keyVk, false);
-    return;
+    const WORD mods[] = {VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN};
+    const int bits[] = {HK_CTRL, HK_SHIFT, HK_ALT, HK_WIN};
+    if (!p.keyVk) return true;
+    for (int i = 0; i < 4 && g_run; ++i)
+      if ((p.keyMods & bits[i]) && SendKeyEvent(mods[i], false))
+        held[count++] = mods[i];
+    if (g_run && SendKeyEvent(static_cast<WORD>(p.keyVk), false))
+      held[count++] = static_cast<WORD>(p.keyVk);
+  } else if (!SendMouseAction(p.button, true)) {
+    return true;
   }
-  SendMouseAction(p.button, true);
-}
-
-static void HoldUp(const ClickerParams &p) {
+  if (p.type == CLICK_HOLD && g_run)
+    WaitStop(p.hold);
   if (p.target == CLICK_TARGET_KEY) {
-    WORD mods[4] = {VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN};
-    int bits[4] = {HK_CTRL, HK_SHIFT, HK_ALT, HK_WIN};
-    SendKeyEvent((WORD)p.keyVk, true);
-    for (int i = 3; i >= 0; i--) {
-      if (p.keyMods & bits[i])
-        SendKeyEvent(mods[i], true);
-    }
-    return;
+    while (count) SendKeyEvent(held[--count], true);
+  } else {
+    SendMouseAction(p.button, false);
   }
-  SendMouseAction(p.button, false);
-}
-
-static void PerformClick(const ClickerParams &p) {
-  if (p.target == CLICK_TARGET_KEY) {
-    if (!p.keyVk)
-      return;
-    SendKeyTap(p);
-    if (p.type == CLICK_DOUBLE) {
-      Sleep(25);
-      SendKeyTap(p);
-    }
-    return;
-  }
-  SendMouseClick(p.button);
-  if (p.type == CLICK_DOUBLE) {
-    Sleep(25);
-    SendMouseClick(p.button);
-  }
+  return !g_run;
 }
 
 static bool WaitStop(long long ms) {
@@ -158,7 +136,8 @@ static LRESULT CALLBACK MouseHookProc(int nCode, WPARAM wParam, LPARAM lParam) {
       else if (wParam == WM_MBUTTONDOWN)
         down = 4;
       else if (wParam == WM_XBUTTONDOWN)
-        down = (ms->mouseData & XBUTTON1) ? 8 : 16;
+        down = HIWORD(ms->mouseData) == XBUTTON1 ? 8 :
+             HIWORD(ms->mouseData) == XBUTTON2 ? 16 : 0;
       else if (wParam == WM_LBUTTONUP)
         up = 1;
       else if (wParam == WM_RBUTTONUP)
@@ -166,7 +145,8 @@ static LRESULT CALLBACK MouseHookProc(int nCode, WPARAM wParam, LPARAM lParam) {
       else if (wParam == WM_MBUTTONUP)
         up = 4;
       else if (wParam == WM_XBUTTONUP)
-        up = (ms->mouseData & XBUTTON1) ? 8 : 16;
+        up = HIWORD(ms->mouseData) == XBUTTON1 ? 8 :
+             HIWORD(ms->mouseData) == XBUTTON2 ? 16 : 0;
       if (down)
         g_mouseDown.fetch_or(down);
       if (up)
@@ -224,14 +204,9 @@ static void ClickerThread() {
       SetCursorPos(orig.x + RandRange(-g_params.jiggle, g_params.jiggle),
                    orig.y + RandRange(-g_params.jiggle, g_params.jiggle));
     }
-    bool stopped = false;
-    if (g_params.type == CLICK_HOLD) {
-      HoldDown(g_params);
-      stopped = WaitStop(g_params.hold);
-      HoldUp(g_params);
-    } else {
-      PerformClick(g_params);
-    }
+    bool stopped = PerformClick(g_params);
+    if (!stopped && g_params.type == CLICK_DOUBLE)
+      stopped = WaitStop(25) || PerformClick(g_params);
     if (jiggle)
       SetCursorPos(orig.x, orig.y);
     done += g_params.type == CLICK_DOUBLE ? 2 : 1;
@@ -265,7 +240,7 @@ static void ClickerThread() {
 }
 
 void Clicker_Start(const ClickerParams &params) {
-  if (g_run.load())
+  if (g_running.load())
     return;
   g_params = params;
   if (g_params.interval < 1)

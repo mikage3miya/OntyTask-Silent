@@ -1,6 +1,6 @@
 ﻿#include "core/config.h"
 #include "core/json.h"
-#include "core/update.h"
+#include "core/version.h"
 #include "engine/clicker.h"
 #include "engine/engine.h"
 #include "lang/lang.h"
@@ -9,6 +9,7 @@
 #include "ui/macro_dialogs.h"
 #include "ui/statusbar.h"
 #include <commctrl.h>
+#include <initializer_list>
 #include <commdlg.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -86,8 +87,8 @@ enum {
   IDM_LENG = 150,
   IDM_LENRU,
   IDM_LENZH,
+  IDM_LENJA,
   IDM_LENIMP,
-  IDM_LENTR,
   IDM_HKR0 = 160,
   IDM_HKP0,
   IDM_PANIC_PAUSE = 165,
@@ -103,18 +104,13 @@ enum {
   IDM_SB_LEFT,
   IDM_SB_CENTER,
   IDM_SB_RIGHT,
-  IDM_ASSOC_ONTY = 185,
   IDM_TOPMOST = 190,
   IDM_AUTOMINIMIZE = 191,
   IDM_COPY_CLIPBOARD = 192,
   IDM_PASTE_CLIPBOARD = 193,
   IDM_CREATE_SHORTCUT = 194,
-  IDM_INSTALL = 195,
-  IDM_UNINSTALL = 196,
-  IDM_UPDATE = 197,
-  IDM_ABOUT,
-  IDM_DONATE,
-  IDM_EXIT,
+  IDM_ABOUT = 198,
+  IDM_EXIT = 200,
   IDM_SAVE_CURRENT = 201,
   IDM_CLICK_START,
   IDM_CLICK_STOP,
@@ -164,7 +160,6 @@ enum {
   IDM_PANIC_CHANGE_0 = 231,
   IDM_PANIC_REMOVE_0 = 231 + MAX_PANIC_KEYS,
   IDM_RECENT_0 = 1700,
-  IDM_RECENT_7 = 1707,
   IDM_RECENT_CLEAR = 1708
 };
 
@@ -407,20 +402,20 @@ static std::wstring DockStatusText() {
   wchar_t b[32];
   if (st == ST_REC) {
     FmtMmSs(b, 32, GetTickCount() - g_startTick);
-    return std::wstring(L"REC ") + b;
+    return std::wstring(L(L_REC_BADGE)) + L" " + b;
   }
   if (st == ST_PLAY) {
     FmtMmSs(b, 32, GetTickCount() - g_startTick);
     wchar_t b2[64];
     if (g_cfg.continuous)
-      swprintf_s(b2, L"PLAY %s \u221E", b);
+      swprintf_s(b2, L"%s %s \u221E", L(L_PLAY_BADGE), b);
     else
-      swprintf_s(b2, L"PLAY %s (%d/%d)", b, g_playLoop.load() + 1, g_cfg.loops);
+      swprintf_s(b2, L"%s %s (%d/%d)", L(L_PLAY_BADGE), b, g_playLoop.load() + 1, g_cfg.loops);
     return b2;
   }
   if (Clicker_IsRunning()) {
     FmtMmSs(b, 32, GetTickCount() - Clicker_StartTick());
-    return std::wstring(L"CLICK ") + b;
+    return std::wstring(L(L_CLICK_BADGE)) + L" " + b;
   }
   if (!g_lastFile.empty())
     return FileNameOnly(g_lastFile);
@@ -463,7 +458,7 @@ static std::wstring EngineStatusText() {
   if (st == ST_REC) {
     FmtMmSs(b, 32, GetTickCount() - g_startTick);
     std::wstring hk = FmtHk(g_cfg.recordMods, g_cfg.recordVk);
-    return std::wstring(L"REC ") + b + L" \u2022 " + L(L_STOP_BIND) + L": " +
+    return std::wstring(L(L_REC_BADGE)) + L" " + b + L" \u2022 " + L(L_STOP_BIND) + L": " +
            hk;
   }
   if (st == ST_PLAY) {
@@ -471,18 +466,18 @@ static std::wstring EngineStatusText() {
     wchar_t b2[160];
     std::wstring stopKey = ActiveStopKeysText();
     if (g_cfg.continuous)
-      swprintf_s(b2, L"PLAY %s \u221E \u2022 %s: %s", b, L(L_STOP_BIND),
+      swprintf_s(b2, L"%s %s \u221E \u2022 %s: %s", L(L_PLAY_BADGE), b, L(L_STOP_BIND),
                  stopKey.c_str());
     else {
       double eta = Engine_PlayEtaMs();
       if (g_cfg.statusbarEta && eta >= 0.0) {
         wchar_t e[32];
         FmtMmSs(e, 32, (DWORD)(eta + 0.5));
-        swprintf_s(b2, L"PLAY %s (%d/%d) %s %s \u2022 %s: %s", b,
+        swprintf_s(b2, L"%s %s (%d/%d) %s %s \u2022 %s: %s", L(L_PLAY_BADGE), b,
                    g_playLoop.load() + 1, g_cfg.loops, L(L_ETA), e,
                    L(L_STOP_BIND), stopKey.c_str());
       } else
-        swprintf_s(b2, L"PLAY %s (%d/%d) \u2022 %s: %s", b,
+        swprintf_s(b2, L"%s %s (%d/%d) \u2022 %s: %s", L(L_PLAY_BADGE), b,
                    g_playLoop.load() + 1, g_cfg.loops, L(L_STOP_BIND),
                    stopKey.c_str());
     }
@@ -491,7 +486,7 @@ static std::wstring EngineStatusText() {
   if (Clicker_IsRunning()) {
     FmtMmSs(b, 32, GetTickCount() - Clicker_StartTick());
     wchar_t b2[128];
-    swprintf_s(b2, L"CLICK %s \u2022 %s: %s", b, L(L_STOP_BIND),
+    swprintf_s(b2, L"%s %s \u2022 %s: %s", L(L_CLICK_BADGE), b, L(L_STOP_BIND),
                FmtHk(g_cfg.playMods, g_cfg.playVk).c_str());
     return b2;
   }
@@ -1264,6 +1259,27 @@ static bool PasteMacroFromClipboard() {
 
 enum class ShortcutResult { Saved, Cancelled, Failed };
 
+static std::wstring FileFilters(std::initializer_list<std::pair<const wchar_t *, const wchar_t *>> types,
+                                bool includeAll = true) {
+  std::wstring filter;
+  for (auto [label, pattern] : types) {
+    filter += label;
+    filter += L" (";
+    filter += pattern;
+    filter += L")";
+    filter += L'\0';
+    filter += pattern;
+    filter += L'\0';
+  }
+  if (includeAll) {
+    filter += L(L_ALL_FILES);
+    filter += L'\0';
+    filter += L"*.*";
+    filter += L'\0';
+  }
+  return filter;
+}
+
 static ShortcutResult CreatePlaybackShortcut(const std::wstring &macroPath) {
   wchar_t executable[MAX_PATH]{};
   DWORD length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
@@ -1274,8 +1290,8 @@ static ShortcutResult CreatePlaybackShortcut(const std::wstring &macroPath) {
   const std::wstring launcher = folder + L"\\OntyLaunch.exe";
   DWORD attributes = GetFileAttributesW(launcher.c_str());
   if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
-    MessageBoxW(g_hwnd, L"Keep OntyLaunch.exe beside OntyTask.exe to export a playback shortcut.",
-                L"Stream Deck shortcut", MB_OK | MB_ICONERROR);
+    MessageBoxW(g_hwnd, L(L_NEED_LAUNCHER),
+                L(L_LINK_TITLE), MB_OK | MB_ICONERROR);
     return ShortcutResult::Failed;
   }
   wchar_t fullMacroPath[32768];
@@ -1299,7 +1315,8 @@ static ShortcutResult CreatePlaybackShortcut(const std::wstring &macroPath) {
   OPENFILENAMEW dialog{};
   dialog.lStructSize = sizeof(dialog);
   dialog.hwndOwner = g_hwnd;
-  dialog.lpstrFilter = L"Windows Shortcut (*.lnk)\0*.lnk\0\0";
+  const auto filter = FileFilters({{L(L_SHORTCUT_FILTER), L"*.lnk"}}, false);
+  dialog.lpstrFilter = filter.c_str();
   dialog.lpstrFile = path;
   dialog.nMaxFile = MAX_PATH;
   dialog.lpstrDefExt = L"lnk";
@@ -1408,6 +1425,7 @@ static void AppendLangMenu(HMENU root) {
   AddCheck(lg, IDM_LENG, L(L_LANG_EN), g_cfg.lang == 1);
   AddCheck(lg, IDM_LENRU, L(L_LANG_RU), g_cfg.lang == 2);
   AddCheck(lg, IDM_LENZH, L(L_LANG_ZH), g_cfg.lang == 3);
+  AddCheck(lg, IDM_LENJA, L"日本語", g_cfg.lang == 4);
   AppendMenuW(lg, MF_SEPARATOR, 0, nullptr);
   AddMI(lg, IDM_LENIMP, L(L_LANG_IMPORT), 0xE896);
   AppendMenuW(root, MF_POPUP, (UINT_PTR)lg, L(L_LANG));
@@ -1583,25 +1601,25 @@ static void BuildMenu(HMENU root) {
   AddMI(root, IDM_OPEN, openText.c_str(), 0xE8E5);
   AddMI(root, IDM_SAVE, saveText.c_str(), 0xE74E);
   if (st == ST_IDLE) {
-    AddMI(root, IDM_MACRO_EDITOR, L"Edit macro events (JSON)...", 0xE70F);
+    AddMI(root, IDM_MACRO_EDITOR, L(L_EDIT_EVENTS), 0xE70F);
     if (!Engine_WindowRelative())
-      AddCheck(root, IDM_CURRENT_CURSOR, L"Play at current cursor", g_currentCursor);
+      AddCheck(root, IDM_CURRENT_CURSOR, L(L_PLAY_CURSOR), g_currentCursor);
     HMENU recording = CreatePopupMenu();
-    AddCheck(recording, IDM_RECORD_DESKTOP, L"Desktop coordinates",
+    AddCheck(recording, IDM_RECORD_DESKTOP, L(L_DESKTOP),
              g_recordTarget == RecordTarget::Desktop);
-    AddCheck(recording, IDM_RECORD_GUARDED, L"Desktop coordinates with target check",
+    AddCheck(recording, IDM_RECORD_GUARDED, L(L_GUARDED),
              g_recordTarget == RecordTarget::Guarded);
-    AddCheck(recording, IDM_RECORD_WINDOW_RELATIVE, L"Window-relative coordinates",
+    AddCheck(recording, IDM_RECORD_WINDOW_RELATIVE, L(L_RELATIVE_WINDOW),
              g_recordTarget == RecordTarget::WindowRelative);
-    AddCheck(recording, IDM_RECORD_MULTI_WINDOW, L"Multi-window recording",
+    AddCheck(recording, IDM_RECORD_MULTI_WINDOW, L(L_MULTI_WINDOW),
              g_recordTarget == RecordTarget::MultiWindow);
-    AppendMenuW(root, MF_POPUP, reinterpret_cast<UINT_PTR>(recording), L"Recording target");
+    AppendMenuW(root, MF_POPUP, reinterpret_cast<UINT_PTR>(recording), L(L_RECORD_TARGET));
     if (!g_events.empty() && g_events.front().window)
-      AddMI(root, IDM_WINDOW_TARGETS, L"Window targets...", 0xE7C4);
+      AddMI(root, IDM_WINDOW_TARGETS, L(L_TARGET_MENU), 0xE7C4);
     if (Engine_HasTarget() && !Engine_WindowRelative())
-      AddCheck(root, IDM_STOP_ON_FOCUS_LOSS, L"Stop on target focus loss", Engine_StopOnFocusLoss());
+      AddCheck(root, IDM_STOP_ON_FOCUS_LOSS, L(L_STOP_FOCUS), Engine_StopOnFocusLoss());
     if (!g_events.empty())
-      AddMI(root, IDM_CREATE_SHORTCUT, L"Export / rebuild Stream Deck shortcut...", 0xE71B);
+      AddMI(root, IDM_CREATE_SHORTCUT, L(L_EXPORT_LINK), 0xE71B);
   }
   AppendRecentMenu(root);
   AppendClipboardMenu(root);
@@ -1784,6 +1802,25 @@ static void CancelRecordCountdown() {
   InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
+bool StatusBarEnabled() {
+  return g_cfg.statusbarShow ||
+         (g_state.load() == ST_REC && !g_trayOn &&
+          (!IsWindowVisible(g_hwnd) || IsIconic(g_hwnd)));
+}
+
+static void BeginRecording() {
+  if (!Engine_Record()) {
+    if (g_cfg.autoMinimize && !g_trayOn)
+      ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
+    return;
+  }
+  g_lastFile.clear();
+  g_dirty = true;
+  if (g_cfg.autoMinimize)
+    ShowWindow(g_hwnd, SW_HIDE);
+  StatusPersistent(EngineStatusText().c_str());
+}
+
 static void RecordCountdownTick() {
   if (g_recCountdown <= 0) {
     KillTimer(g_hwnd, 4);
@@ -1792,13 +1829,7 @@ static void RecordCountdownTick() {
   g_recCountdown--;
   if (g_recCountdown <= 0) {
     KillTimer(g_hwnd, 4);
-    if (Engine_Record()) {
-      g_lastFile.clear();
-      g_dirty = true;
-      StatusPersistent(EngineStatusText().c_str());
-      if (g_cfg.autoMinimize)
-        ShowWindow(g_hwnd, SW_HIDE);
-    }
+    BeginRecording();
     return;
   }
   wchar_t b[128];
@@ -1866,13 +1897,7 @@ static void StartRecordWithCountdown() {
     InvalidateRect(g_hwnd, nullptr, FALSE);
     return;
   }
-  if (Engine_Record()) {
-    g_lastFile.clear();
-    g_dirty = true;
-    StatusPersistent(EngineStatusText().c_str());
-    if (g_cfg.autoMinimize)
-      ShowWindow(g_hwnd, SW_HIDE);
-  }
+  BeginRecording();
 }
 
 static void CancelPlayCountdown() {
@@ -1956,6 +1981,16 @@ static void UpdateExtraTarget() {
   EnsureUiTimer();
 }
 
+static void UpdateWindowIcons(HWND hwnd, bool clear = false) {
+  for (int type : {ICON_SMALL, ICON_BIG}) {
+    HICON icon = clear ? nullptr : LoadAppIconId(GfxUiIconId(), type == ICON_SMALL ? 16 : 32);
+    if (!clear && !icon) continue;
+    auto previous = reinterpret_cast<HICON>(
+        SendMessageW(hwnd, WM_SETICON, type, reinterpret_cast<LPARAM>(icon)));
+    if (previous && previous != icon) DestroyIcon(previous);
+  }
+}
+
 static void RefreshThemeVisuals() {
   ApplyWindowMaterial(g_hwnd);
   ApplyOpacity();
@@ -1963,10 +1998,7 @@ static void RefreshThemeVisuals() {
     ApplyWindowMaterial(g_abHwnd);
     InvalidateRect(g_abHwnd, nullptr, TRUE);
   }
-  SendMessageW(g_hwnd, WM_SETICON, ICON_SMALL,
-               (LPARAM)LoadAppIconId(GfxUiIconId(), 16));
-  SendMessageW(g_hwnd, WM_SETICON, ICON_BIG,
-               (LPARAM)LoadAppIconId(GfxUiIconId(), 32));
+  UpdateWindowIcons(g_hwnd);
   TrayIconRefresh();
   ConfigSave();
   InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -2154,7 +2186,7 @@ static void TrayAdd() {
   g_nid.uID = 1;
   g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
   g_nid.uCallbackMessage = WM_APP_TRAY;
-  lstrcpynW(g_nid.szTip, L"OntyTask", 64);
+  lstrcpynW(g_nid.szTip, L(L_APPNAME), ARRAYSIZE(g_nid.szTip));
   if (g_trayIcon)
     DestroyIcon(g_trayIcon);
   g_trayIcon = TrayIconMake();
@@ -2176,7 +2208,7 @@ static void TrayIconRefresh() {
   g_trayIcon = TrayIconMake();
   g_nid.hIcon = g_trayIcon;
   if (g_trayOn)
-    Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+    g_trayOn = Shell_NotifyIconW(NIM_MODIFY, &g_nid) != FALSE;
 }
 
 static void TraySync() {
@@ -2211,12 +2243,15 @@ static void StatusTick() {
                      ? Engine_PlayProgress()
                      : -1.0);
   if (g_clickPrev && !click && Clicker_StopReason() > 0)
-    StatusShow(L(L_CLICK_STOPPED), 2000);
+    StatusShow(L(Clicker_StopReason() == 3 ? L_INPUT_FAILED : L_CLICK_STOPPED), 3000);
   g_clickPrev = click;
   if (active) {
-    if (StatusIsPersistent())
+    const bool showStatus = StatusBarEnabled();
+    if (StatusIsPersistent() && !showStatus)
+      StatusHide();
+    else if (StatusIsPersistent())
       StatusUpdate(s.c_str());
-    else if (!StatusVisible())
+    else if (showStatus && (!StatusVisible() || !g_cfg.statusbarShow))
       StatusPersistent(s.c_str());
     InvalidateRect(g_hwnd, nullptr, FALSE);
   } else {
@@ -2535,8 +2570,8 @@ static void DoCmd(int id) {
     OPENFILENAMEW o = {};
     o.lStructSize = sizeof(o);
     o.hwndOwner = g_hwnd;
-    o.lpstrFilter =
-        L"OntyTask (*.onty;*.json)\0*.onty;*.json\0All files\0*.*\0";
+    const auto filter = FileFilters({{L"OntyTask", L"*.onty;*.json"}});
+    o.lpstrFilter = filter.c_str();
     o.lpstrFile = path;
     o.nMaxFile = MAX_PATH;
     o.Flags = OFN_FILEMUSTEXIST | OFN_HIDEREADONLY;
@@ -2565,8 +2600,8 @@ static void DoCmd(int id) {
     OPENFILENAMEW o = {};
     o.lStructSize = sizeof(o);
     o.hwndOwner = g_hwnd;
-    o.lpstrFilter =
-        L"OntyTask (*.onty)\0*.onty\0JSON (*.json)\0*.json\0All files\0*.*\0";
+    const auto filter = FileFilters({{L"OntyTask", L"*.onty"}, {L"JSON", L"*.json"}});
+    o.lpstrFilter = filter.c_str();
     o.lpstrFile = path;
     o.nMaxFile = MAX_PATH;
     o.lpstrDefExt = L"onty";
@@ -2628,7 +2663,7 @@ static void DoCmd(int id) {
                        id == IDM_RECORD_WINDOW_RELATIVE ? RecordTarget::WindowRelative :
                        RecordTarget::MultiWindow;
       if (g_recordTarget != RecordTarget::Desktop)
-        StatusShow(L"Focus the target window and use the recording hotkey.", 3500);
+        StatusShow(L(L_FOCUS_RECORD), 3500);
     }
     break;
   case IDM_STOP_ON_FOCUS_LOSS:
@@ -2832,7 +2867,7 @@ static void DoCmd(int id) {
   }
   case IDM_SB_SHOW:
     g_cfg.statusbarShow = !g_cfg.statusbarShow;
-    if (!g_cfg.statusbarShow)
+    if (!StatusBarEnabled())
       StatusHide();
     ConfigSave();
     break;
@@ -2913,7 +2948,8 @@ static void DoCmd(int id) {
     wchar_t path[MAX_PATH] = L"";
     OPENFILENAMEW o = {sizeof(o)};
     o.hwndOwner = g_hwnd;
-    o.lpstrFilter = L"Theme JSON (*.json)\0*.json\0All files (*.*)\0*.*\0";
+    const auto filter = FileFilters({{L(L_THEME_FILTER), L"*.json"}});
+    o.lpstrFilter = filter.c_str();
     o.lpstrFile = path;
     o.nMaxFile = MAX_PATH;
     o.lpstrInitialDir = dir.c_str();
@@ -2964,27 +3000,20 @@ static void DoCmd(int id) {
   case IDM_UI2:
     g_cfg.uiIcon = id - IDM_UI0;
     ConfigSave();
-    SendMessageW(g_hwnd, WM_SETICON, ICON_SMALL,
-                 (LPARAM)LoadAppIconId(GfxUiIconId(), 16));
-    SendMessageW(g_hwnd, WM_SETICON, ICON_BIG,
-                 (LPARAM)LoadAppIconId(GfxUiIconId(), 32));
+    UpdateWindowIcons(g_hwnd);
     if (IsWindow(g_abHwnd))
       InvalidateRect(g_abHwnd, nullptr, FALSE);
     break;
   case IDM_LENG:
-    g_cfg.lang = 1;
-    LangInit();
-    ConfigSave();
-    break;
   case IDM_LENRU:
-    g_cfg.lang = 2;
-    LangInit();
-    ConfigSave();
-    break;
   case IDM_LENZH:
-    g_cfg.lang = 3;
+  case IDM_LENJA:
+    if (g_state.load() != ST_IDLE)
+      break;
+    g_cfg.lang = id - IDM_LENG + 1;
     LangInit();
-    ConfigSave();
+    if (!ConfigSave()) StatusShow(L(L_SAVEFAIL), 3000);
+    InvalidateRect(g_hwnd, nullptr, FALSE);
     break;
   case IDM_LENIMP: {
     if (g_state.load() != ST_IDLE)
@@ -2993,15 +3022,15 @@ static void DoCmd(int id) {
     OPENFILENAMEW o = {};
     o.lStructSize = sizeof(o);
     o.hwndOwner = g_hwnd;
-    o.lpstrFilter = L"JSON (*.json)\0*.json\0All files\0*.*\0";
+    const auto filter = FileFilters({{L"JSON", L"*.json"}});
+    o.lpstrFilter = filter.c_str();
     o.lpstrFile = path;
     o.nMaxFile = MAX_PATH;
     o.Flags = OFN_FILEMUSTEXIST | OFN_HIDEREADONLY;
     if (GetOpenFileNameW(&o)) {
       if (LangImport(path)) {
         g_cfg.lang = 0;
-        ConfigSave();
-        StatusShow(L(L_ST_TRANSLATED), 2500);
+        StatusShow(L(ConfigSave() ? L_ST_TRANSLATED : L_SAVEFAIL), 2500);
         InvalidateRect(g_hwnd, nullptr, TRUE);
         if (IsWindow(g_abHwnd))
           InvalidateRect(g_abHwnd, nullptr, TRUE);
@@ -3130,10 +3159,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     SetTimer(hwnd, 3, 120, nullptr);
     SetTimer(hwnd, 14, 10, nullptr);
     HotkeyRegisterAll(hwnd);
-    SendMessageW(hwnd, WM_SETICON, ICON_SMALL,
-                 (LPARAM)LoadAppIconId(GfxUiIconId(), 16));
-    SendMessageW(hwnd, WM_SETICON, ICON_BIG,
-                 (LPARAM)LoadAppIconId(GfxUiIconId(), 32));
+    UpdateWindowIcons(hwnd);
     TipInit(hwnd);
     if (g_cfg.topmost)
       SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
@@ -3375,7 +3401,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
   case WM_APP_RECORD_TARGET_LOST:
     if (g_state.load() == ST_REC) {
       DoCmd(IDM_REC);
-      StatusShow(L"Recording stopped because the target or its DPI changed.", 3500);
+      StatusShow(L(L_CHANGED_DPI), 3500);
     }
     return 0;
   case WM_APP_PLAYDONE:
@@ -3392,7 +3418,9 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
       if (!Engine_HasTarget())
         SetForegroundWindow(hwnd);
     }
-    if (Engine_TargetFailed())
+    if (Engine_InputFailed())
+      StatusShow(L(L_INPUT_FAILED), 5500);
+    else if (Engine_TargetFailed())
       StatusShow(Engine_TargetError().c_str(), 5500);
     else if (g_playStopped.load())
       StatusShow(L(L_ST_PLAYSTOP), 2500);
@@ -3486,6 +3514,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     KillTimer(hwnd, 4);
     KillTimer(hwnd, 5);
     KillTimer(hwnd, 16);
+    UpdateWindowIcons(hwnd, true);
     Clicker_Stop();
     Engine_Shutdown();
     if (!IsIconic(hwnd)) {
@@ -3613,11 +3642,14 @@ static LRESULT CALLBACK InputProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       if (b[i] == L',')
         b[i] = L'.';
     if (d->isFloat) {
-      double v = wcstod(b, nullptr);
-      if (v < d->minv)
-        v = d->minv;
-      if (v > d->maxv)
-        v = d->maxv;
+      wchar_t *end = nullptr;
+      double v = wcstod(b, &end);
+      if (end == b || *end || !std::isfinite(v) || v < d->minv || v > d->maxv) {
+        MessageBeep(MB_ICONWARNING);
+        SendMessageW(d->edit, EM_SETSEL, 0, -1);
+        SetFocus(d->edit);
+        return 0;
+      }
       if (d->outDouble)
         *d->outDouble = v;
     } else if (d->isInt64) {
@@ -3913,36 +3945,11 @@ struct AbDlg {
 
 static AbDlg *g_ab = nullptr;
 
-static const int AB_W = 280, AB_H = 228;
+static const int AB_W = 340, AB_H = 218;
 static RECT AbCloseRect() {
   RECT r = {AB_W - 30, 0, AB_W, 30};
   return r;
 }
-static std::vector<std::wstring> WrapText(HDC dc, const std::wstring &s,
-                                          int maxW) {
-  std::vector<std::wstring> out;
-  std::wstring line;
-  size_t i = 0;
-  while (i < s.size()) {
-    size_t j = s.find(L' ', i);
-    if (j == std::wstring::npos)
-      j = s.size();
-    std::wstring word = s.substr(i, j - i);
-    std::wstring test = line.empty() ? word : line + L" " + word;
-    SIZE sz;
-    GetTextExtentPoint32W(dc, test.c_str(), (int)test.size(), &sz);
-    if (sz.cx > maxW && !line.empty()) {
-      out.push_back(line);
-      line = word;
-    } else
-      line = test;
-    i = j + 1;
-  }
-  if (!line.empty())
-    out.push_back(line);
-  return out;
-}
-
 static LRESULT CALLBACK AboutProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   AbDlg *d = g_ab;
   switch (m) {
@@ -4014,10 +4021,8 @@ static LRESULT CALLBACK AboutProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     Gdiplus::Font f18b(mem, ThFont(18, true));
     Gdiplus::Font f10(mem, ThFont(10));
     Gdiplus::Font f9(mem, ThFont(9));
-    Gdiplus::Font f8b(mem, ThFont(8, true));
     Gdiplus::SolidBrush txt(GdiCol(ThText()));
     Gdiplus::SolidBrush dim(GdiCol(ThDim()));
-    Gdiplus::SolidBrush ac(GdiCol(ThAccent()));
     HICON ic = LoadAppIconId(GfxUiIconId(), 36);
     if (ic) {
       DrawIconEx(mem, 18, 18, ic, 36, 36, 0, nullptr, DI_NORMAL);
@@ -4026,19 +4031,11 @@ static LRESULT CALLBACK AboutProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     g.DrawString(L(L_APPNAME), -1, &f18b, Gdiplus::PointF(64, 13), &txt);
     g.DrawString(APP_VERSION, -1, &f9, Gdiplus::PointF(65, 38), &dim);
 
-    std::wstring desc = L(L_ABOUT_DESC);
-    SelectObject(mem, ThFont(10));
-    std::vector<std::wstring> lines = WrapText(mem, desc, AB_W - 36);
-    int dy = 84;
-    for (const auto &ln : lines) {
-      g.DrawString(ln.c_str(), -1, &f10, Gdiplus::PointF(18, (REAL)dy), &txt);
-      dy += 15;
-    }
-
+    g.DrawString(L(L_ABOUT_DESC), -1, &f10,
+                 Gdiplus::RectF(18, 84, AB_W - 36, 66), nullptr, &txt);
     std::wstring meta = std::wstring(L(L_DEVELOPED)) + L"\n" + L(L_LIC_LINE);
     g.DrawString(meta.c_str(), -1, &f9,
-                 Gdiplus::RectF(18.0f, (REAL)dy + 6, (REAL)(AB_W - 36), 30.0f),
-                 &SfL(), &dim);
+                 Gdiplus::RectF(18, 158, AB_W - 36, 48), nullptr, &dim);
 
     BitBlt(hdc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
     SelectObject(mem, old);
@@ -4101,7 +4098,7 @@ static void ShowAbout() {
   int x = pr.left + (pr.right - pr.left - AB_W) / 2;
   int y = pr.top + (pr.bottom - pr.top - AB_H) / 2;
   g_abHwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"OntyTaskAbout",
-                             L"About OntyTask", WS_POPUP | WS_VISIBLE, x, y,
+                             L(L_ABOUT), WS_POPUP | WS_VISIBLE, x, y,
                              AB_W, AB_H, g_hwnd, nullptr, g_hInst, &s_ab);
 }
 
@@ -4220,6 +4217,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
       g_cfg.speed = speed == 0 ? -5 : 999;
       g_cfg.speedCustom = speed;
     }
+    // Keep diagnostic logs in English across distributions.
+    g_cfg.lang = 1;
+    LangInit();
     return Engine_PlayOnce(delay);
   }
 
@@ -4269,7 +4269,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     x = vx + (vw - ww) / 2;
     y = vy + (vh - startH) / 3;
   }
-  g_hwnd = CreateWindowExW(0, L"OntyTaskMain", L"OntyTask",
+  g_hwnd = CreateWindowExW(0, L"OntyTaskMain", L(L_APPNAME),
                            WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX, x, y, ww,
                            startH, nullptr, nullptr, hInst, nullptr);
   ApplyOpacity();

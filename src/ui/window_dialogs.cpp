@@ -1,6 +1,7 @@
 ﻿#include "engine/engine.h"
 #include "engine/window_target.h"
 #include "ui/macro_resources.h"
+#include "lang/lang.h"
 #include <map>
 #include <windowsx.h>
 
@@ -85,20 +86,20 @@ bool StoreStep(HWND dialog, Step &step) {
   UINT timeout = GetDlgItemInt(dialog, IDC_TIMEOUT, &valid, FALSE);
   const wchar_t *error = nullptr;
   if (!valid || timeout < 100 || timeout > 60000)
-    error = L"Timeout must be 100 to 60000 ms.";
+    error = L(L_INVALID_TIMEOUT);
   rule.excelWindow = GetDlgItemInt(dialog, IDC_VIEW, &valid, FALSE);
   if (!Read(dialog, IDC_VIEW).empty() && (!valid || !rule.excelWindow ||
       rule.excelWindow > 65535 || rule.workbook.empty()))
-    error = L"Enter a workbook and a view number from 1 to 65535 or leave View blank.";
+    error = L(L_INVALID_VIEW);
   if (!rule.workbook.empty()) {
     if (rule.workbook.size() < 4 || rule.workbook.substr(1, 2) != L":\\")
-      error = L"Enter a full local workbook path.";
+      error = L(L_INVALID_BOOK);
     if (rule.process.empty())
       rule.process = L"EXCEL.EXE";
   }
   if (rule.process.empty() && rule.windowClass.empty() && rule.path.empty() &&
       rule.title.empty() && rule.titleContains.empty())
-    error = L"Specify at least one matching condition.";
+    error = L(L_NEED_RULE);
   if (error) {
     SetDlgItemTextW(dialog, IDC_RESULT, error);
     return false;
@@ -112,26 +113,34 @@ bool StoreStep(HWND dialog, Step &step) {
 void Test(HWND dialog, DialogState &state, int command) {
   std::wstring report;
   std::map<WindowTarget *, bool> checked;
+  std::map<HWND, std::wstring> owners;
   for (auto &step : state.steps) {
     if (command != IDC_TEST_ALL && &step != &state.steps[state.index])
       continue;
     if (!checked.emplace(step.target, true).second)
       continue;
     auto match = FindWindowTarget(*step.target);
-    report += L"Step " + std::to_wstring(step.number) + L" " + step.target->id + L": ";
+    report += L(L_STEP_PREFIX) + std::to_wstring(step.number) + L" " + step.target->id + L": ";
+    if (match.window && !match.ambiguous && !step.target->id.empty()) {
+      auto [owner, added] = owners.emplace(match.window, step.target->id);
+      if (!added && owner->second != step.target->id) {
+        report += L"⚠ " + step.target->id + L" = " + owner->second + L"\r\n";
+        continue;
+      }
+    }
     if (match.ambiguous)
-      report += L"Multiple matches. Add a title or path.";
+      report += L(L_MANY_MATCHES);
     else if (!match.window)
-      report += L"No match.";
+      report += L(L_NO_MATCH);
     else {
       wchar_t title[300]{};
       GetWindowTextW(match.window, title, 300);
-      report += std::wstring(L"Unique - ") + title;
+      report += std::wstring(L(L_UNIQUE_PREFIX)) + title;
       if (command == IDC_ACTIVATE) {
         if (IsIconic(match.window))
           ShowWindowAsync(match.window, SW_RESTORE);
         if (!SetForegroundWindow(match.window))
-          report += L" (activation failed)";
+          report += L(L_ACTIVATION_SUFFIX);
       }
     }
     report += L"\r\n";
@@ -146,14 +155,40 @@ INT_PTR CALLBACK WindowDialog(HWND dialog, UINT msg, WPARAM w, LPARAM l) {
     state = reinterpret_cast<DialogState *>(l);
     Refresh(dialog, *state);
     if (state->recovery) {
+      SetWindowTextW(dialog, L(L_RECOVER_CAPTION));
+      SetDlgItemTextW(dialog, IDC_UPDATE, L(L_UPDATE_TARGET));
+      SetDlgItemTextW(dialog, IDC_REFRESH, L(L_REFRESH));
+      SetDlgItemTextW(dialog, IDC_RETRY_TARGET, L(L_RETRY));
+      SetDlgItemTextW(dialog, IDOK, L(L_RESUME));
+      SetDlgItemTextW(dialog, IDCANCEL, L(L_STOP));
       SetDlgItemTextW(dialog, IDC_RESULT, state->recovery->message.c_str());
       SetTimer(dialog, 1, 50, nullptr);
       SetForegroundWindow(dialog);
     } else {
+      SetWindowTextW(dialog, L(L_TARGET_CAPTION));
+      SetDlgItemTextW(dialog, IDC_STEP_LABEL, L(L_STEP_LABEL));
+      SetDlgItemTextW(dialog, IDC_TIMEOUT_LABEL, L(L_TIMEOUT_LABEL));
+      SetDlgItemTextW(dialog, IDC_SHARED_RULES, L(L_SHARED_RULES));
+      SetDlgItemTextW(dialog, IDC_PROCESS_LABEL, L(L_PROCESS_LABEL));
+      SetDlgItemTextW(dialog, IDC_CLASS_LABEL, L(L_CLASS_LABEL));
+      SetDlgItemTextW(dialog, IDC_PATH_LABEL, L(L_PATH_LABEL));
+      SetDlgItemTextW(dialog, IDC_EXACT_LABEL, L(L_EXACT_LABEL));
+      SetDlgItemTextW(dialog, IDC_CONTAINS_LABEL, L(L_CONTAINS_LABEL));
+      SetDlgItemTextW(dialog, IDC_WORKBOOK_LABEL, L(L_WORKBOOK_LABEL));
+      SetDlgItemTextW(dialog, IDC_VIEW_LABEL, L(L_VIEW_LABEL));
+      SetDlgItemTextW(dialog, IDC_WORKBOOK_HELP, L(L_WORKBOOK_HELP));
+      SetDlgItemTextW(dialog, IDC_OPEN_WINDOWS, L(L_OPEN_WINDOWS));
+      SetDlgItemTextW(dialog, IDC_REFRESH, L(L_REFRESH));
+      SetDlgItemTextW(dialog, IDC_PICK, L(L_PICK_WINDOW));
+      SetDlgItemTextW(dialog, IDC_TEST, L(L_TEST_MATCH));
+      SetDlgItemTextW(dialog, IDC_TEST_ALL, L(L_TEST_ALL));
+      SetDlgItemTextW(dialog, IDC_ACTIVATE, L(L_ACTIVATE));
+      SetDlgItemTextW(dialog, IDOK, L(L_APPLY));
+      SetDlgItemTextW(dialog, IDCANCEL, L(L_CANCEL));
       HWND actions = GetDlgItem(dialog, IDC_ACTION);
-      ComboBox_AddString(actions, L"Switch window");
-      ComboBox_AddString(actions, L"Wait for foreground");
-      ComboBox_AddString(actions, L"Wait and activate");
+      ComboBox_AddString(actions, L(L_SWITCH_ACTION));
+      ComboBox_AddString(actions, L(L_WAIT_ACTION));
+      ComboBox_AddString(actions, L(L_ACTIVATE_ACTION));
       HWND steps = GetDlgItem(dialog, IDC_STEP);
       for (auto &step : state->steps) {
         auto &rule = *step.target;
@@ -186,14 +221,14 @@ INT_PTR CALLBACK WindowDialog(HWND dialog, UINT msg, WPARAM w, LPARAM l) {
   if (command == IDC_PICK || (state->recovery && command == IDOK)) {
     int index = ComboBox_GetCurSel(GetDlgItem(dialog, IDC_WINDOWS));
     if (index < 0 || static_cast<size_t>(index) >= state->windows.size()) {
-      SetDlgItemTextW(dialog, IDC_RESULT, L"Choose a window first.");
+      SetDlgItemTextW(dialog, IDC_RESULT, L(L_CHOOSE_WINDOW));
       return TRUE;
     }
     auto item = state->windows[index];
     DWORD pid = 0;
     GetWindowThreadProcessId(item.window, &pid);
     if (pid != item.pid || !IsWindowVisible(item.window)) {
-      SetDlgItemTextW(dialog, IDC_RESULT, L"Window closed. Refresh the list.");
+      SetDlgItemTextW(dialog, IDC_RESULT, L(L_CLOSED_WINDOW));
       return TRUE;
     }
     if (state->recovery) {
@@ -204,13 +239,13 @@ INT_PTR CALLBACK WindowDialog(HWND dialog, UINT msg, WPARAM w, LPARAM l) {
     } else {
       WindowTarget rule;
       if (!DescribeRecordingWindow(item.window, rule)) {
-        SetDlgItemTextW(dialog, IDC_RESULT, L"Restore the window and try again.");
+        SetDlgItemTextW(dialog, IDC_RESULT, L(L_RESTORE_WINDOW));
         return TRUE;
       }
       if (FindWindowTarget(rule).ambiguous && rule.workbook.empty())
         rule.title = rule.recordedTitle;
       Fill(dialog, rule);
-      SetDlgItemTextW(dialog, IDC_RESULT, L"Check the new rules with Test match before applying.");
+      SetDlgItemTextW(dialog, IDC_RESULT, L(L_CHECK_RULES));
     }
     return TRUE;
   }
