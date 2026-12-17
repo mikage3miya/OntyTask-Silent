@@ -1,10 +1,14 @@
 ﻿#include "engine/engine.h"
 #include "core/config.h"
+#include "engine/steps.h"
+#include "engine/image_steps.h"
+#include "engine/image_playback.h"
 #include "engine/window_target.h"
 #include "core/json.h"
 #include "lang/lang.h"
 #include "ui/statusbar.h"
 #include <algorithm>
+#include <bitset>
 #include <cmath>
 #include <cstdio>
 
@@ -32,6 +36,11 @@ static DWORD g_startDelay = 0;
 static WindowTarget g_macroTarget;
 static bool g_hasMacroTarget = false;
 static bool g_multiWindow = false;
+static bool g_hasImages = false;
+static int g_imageExit = 0;
+static int g_loadError = 3;
+int Engine_LoadError() { return g_loadError; }
+bool Engine_HasImages() { return g_hasImages; }
 static UINT g_recordedDpi = 0;
 static UINT g_playClientDpi = 0;
 static HWND g_playTarget = nullptr;
@@ -502,6 +511,41 @@ static bool IsAppHotkeyKey(BYTE vk) {
   return false;
 }
 
+void steps::TrimStopModifiers(std::vector<MAc> &events, int mods) {
+  // Free movement and other modifier transitions can separate a stop chord.
+  // Never trim across a real keystroke, drag, click, wheel or target change.
+  size_t first=events.size();
+  while (first) {
+    const auto &a=events[first-1];
+    if ((a.type==A_MOVE && !a.mDown && !a.mUp) ||
+        ((a.type==A_KD || a.type==A_KU) && IsModVk(a.vk))) --first;
+    else break;
+  }
+  std::bitset<256> held;
+  for (size_t i=first;i<events.size();++i) {
+    const auto &a=events[i];
+    if (a.type!=A_MOVE && IsHotkeyModVk(a.vk,mods)) held[a.vk]=a.type==A_KD;
+  }
+  if (held.none()) return;
+  // Only remove presses after the last release of each still-held modifier.
+  std::vector<bool> drop(events.size()-first);
+  for (size_t i=events.size();i>first;--i) {
+    const auto &a=events[i-1];
+    if (a.type==A_KU) held.reset(a.vk);
+    if (a.type==A_KD && held[a.vk]) drop[i-1-first]=true;
+  }
+  size_t out=first;
+  unsigned long long delay=0;
+  for (size_t i=first;i<events.size();++i) {
+    delay+=events[i].delay;
+    if (drop[i-first]) continue;
+    if (out!=i) events[out]=std::move(events[i]);
+    events[out++].delay=static_cast<DWORD>((std::min)(delay,static_cast<unsigned long long>(MAXDWORD)));
+    delay=0;
+  }
+  events.resize(out);
+}
+
 static void TrimTail() {
   if (g_stopHotkeySeen && GetTickCount() - g_stopHotkeyTick < 1000) {
     while (!g_events.empty()) {
@@ -511,13 +555,7 @@ static void TrimTail() {
       else
         break;
     }
-    while (!g_events.empty()) {
-      const MAc &a = g_events.back();
-      if (a.type == A_KD && IsHotkeyModVk(a.vk, g_stopHotkeyMods))
-        g_events.pop_back();
-      else
-        break;
-    }
+    steps::TrimStopModifiers(g_events,g_stopHotkeyMods);
   }
   g_stopHotkeySeen = false;
 }
@@ -911,6 +949,7 @@ bool Engine_Record() {
     return false;
   }
   g_events.clear();
+  g_hasImages = false;
   g_currentCursor = false;
   g_targetHwnd = fg && !OwnWindow(fg) ? fg : nullptr;
   g_hasMacroTarget = guarded && !multiWindow;
@@ -1047,7 +1086,22 @@ static void SetButton(int btn, bool down) {
     g_playBtnDown[btn] = down;
 }
 
-static bool PlayClientMouse(const MAc &event) {
+// WindowFromPoint can skip disabled children. Check the visible child chain
+// independently before injecting a click into an otherwise enabled parent.
+static bool EnabledAt(HWND root, POINT screen) {
+  HWND current = root;
+  for (int depth = 0; depth < 64; ++depth) {
+    POINT client = screen;
+    if (!IsWindowEnabled(current) || !ScreenToClient(current,&client)) return false;
+    HWND child = ChildWindowFromPointEx(current,client,CWP_SKIPINVISIBLE);
+    if (!child) return false;
+    if (child == current) return true;
+    current = child;
+  }
+  return false;
+}
+
+static bool PlayClientMouse(const MAc &event, const POINT *confirmed = nullptr, ULONGLONG deadline = 0) {
   POINT point{};
   RECT clip{};
   int left = GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -1065,25 +1119,52 @@ static bool PlayClientMouse(const MAc &event) {
   auto normalize = [](LONG position, int origin, int span) {
     return static_cast<LONG>(((2LL * (position - origin) + 1) * 65536) / (2LL * span));
   };
-  INPUT inputs[2] = {MouseInput(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE |
+  INPUT inputs[3] = {MouseInput(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE |
                                   MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE_NOCOALESCE,
                               normalize(point.x, left, width), normalize(point.y, top, height))};
   const bool button = event.type == A_MD || event.type == A_MU;
-  if (button)
+  if (confirmed) {
+    // One input batch, using the same virtual-desktop mapping as client events.
+    // Never recompute the click against a window that moved after recognition.
+    GUITHREADINFO info{sizeof(info)};
+    DWORD tid = GetWindowThreadProcessId(g_playTarget,nullptr);
+    HWND under = WindowFromPoint(point);
+    if (point.x != confirmed->x || point.y != confirmed->y ||
+        GetDpiForWindow(g_playTarget) != g_playClientDpi || !IsWindowEnabled(under) ||
+        !EnabledAt(g_playTarget,point) ||
+        GetAncestor(under,GA_ROOT) != g_playTarget || !tid || !GetGUIThreadInfo(tid,&info) ||
+        info.hwndCapture || (info.flags & (GUI_INMENUMODE | GUI_INMOVESIZE | GUI_POPUPMENUMODE)))
+      return false;
+    for (int key : {VK_LBUTTON,VK_RBUTTON,VK_MBUTTON,VK_XBUTTON1,VK_XBUTTON2,
+                    VK_CONTROL,VK_MENU,VK_SHIFT,VK_LWIN,VK_RWIN})
+      if (GetAsyncKeyState(key) & 0x8000) return false;
+    inputs[1] = ButtonInput(0,true);
+    inputs[2] = ButtonInput(0,false);
+  } else if (button)
     inputs[1] = ButtonInput(event.btn, event.type == A_MD);
   else if (event.type == A_WH)
     inputs[1] = MouseInput(event.horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL,
                            0, 0, static_cast<DWORD>(event.wheel));
-  const UINT count = event.type == A_MOVE ? 1 : 2;
-  if (CheckPanic())
+  const UINT count = confirmed ? 3 : event.type == A_MOVE ? 1 : 2;
+  if (CheckPanic() || (confirmed && GetTickCount64() >= deadline))
     return false;
-  if (SendInput(count, inputs, sizeof(INPUT)) != count) {
+  UINT sent = SendInput(count, inputs, sizeof(INPUT));
+  if (sent != count) {
+    if (confirmed && sent == 2) g_playBtnDown[0] = true; // ReleaseAll owns only our down.
     g_inputFailed = true;
     return false;
   }
   if (button)
     g_playBtnDown[event.btn] = event.type == A_MD;
   return true;
+}
+
+static bool ClickImage(POINT client, POINT screen, ULONGLONG deadline) {
+  MAc event;
+  event.type = A_IMAGE;
+  event.x = client.x;
+  event.y = client.y;
+  return PlayClientMouse(event,&screen,deadline);
 }
 
 static void SendKey(BYTE vk, bool down, DWORD flags, WORD scan) {
@@ -1170,9 +1251,9 @@ static bool IsWindowAction(int type) {
 static bool CheckInputWindow() {
   if (CheckPanic())
     return false;
-  if (g_playWindowRule && !g_playWindowRule->workbook.empty() &&
+  if (g_playWindowRule && (g_hasImages || !g_playWindowRule->workbook.empty()) &&
       !MatchesWindow(g_playTarget, *g_playWindowRule)) {
-    FailTarget(L(L_BOOK_CHANGED));
+    FailTarget(L(g_playWindowRule->workbook.empty() ? L_SELECTION_CHANGED : L_BOOK_CHANGED));
     return false;
   }
   return !CheckPanic();
@@ -1312,12 +1393,45 @@ static void LogTargetFailure() {
   fclose(file);
 }
 
+static bool PlayImage(images::Playback &vision, const MAc &a) {
+  if (!g_playWindowRule || !g_playTarget || !a.image) {
+    FailTarget(L(L_SELECTION_CHANGED));
+    return false;
+  }
+  using enum images::Outcome;
+  switch (vision.Run(*a.image,g_playTarget,*g_playWindowRule,g_playClientDpi,CheckPanic,ClickImage)) {
+  case Success: return true;
+  case Stopped: g_playStop = true; return false;
+  case TargetLost:
+    // A focus change may occur inside the visibility checks. Preserve the
+    // specific focus/cancellation result instead of reporting an occluded ROI.
+    if (CheckPanic()) g_playStop = true;
+    else FailTarget(L(L_POINT_BLOCKED));
+    break;
+  case IdentityChanged: FailTarget(L(L_SELECTION_CHANGED)); break;
+  case Timeout: g_imageExit = 11; FailTarget(L(L_IMAGE_TIMEOUT)); break;
+  case Ambiguous: g_imageExit = 12; FailTarget(L(L_IMAGE_AMBIGUOUS)); break;
+  case InvalidFrame: g_imageExit = 13; FailTarget(L(L_IMAGE_INVALID)); break;
+  case Appearance: g_imageExit = 14; FailTarget(L(L_IMAGE_CHANGED)); break;
+  }
+  return false;
+}
+
 static DWORD WINAPI PlayProc(LPVOID) {
+  images::Playback vision;
   const auto &config = g_playConfig;
   int total = config.continuous ? INT_MAX : (std::max)(1, config.loops);
   double f = DelayFactor(config);
   SetWindowQueryLimits(0, CheckPanic);
   const bool comReady = g_multiWindow && SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+  // The legacy GUI uses GDI scaling. Only v5 needs physical pixels, on this
+  // dedicated worker, for both the ROI and the final desktop position.
+  if (g_hasImages && !SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
+    g_step = 1;
+    g_imageExit = 13;
+    FailTarget(L(L_IMAGE_INVALID));
+    goto done;
+  }
   if (!PreciseSleepMs(g_startDelay))
     goto done;
   for (int lp = 0; lp < total; lp++) {
@@ -1331,6 +1445,7 @@ static DWORD WINAPI PlayProc(LPVOID) {
     g_step = 0;
     for (const MAc &a : g_events) {
       ++g_step;
+      if (a.disabled) continue;
       if (IsWindowAction(a.type)) {
         // The previous target may already have opened the next foreground window.
         g_playTarget = nullptr;
@@ -1348,6 +1463,14 @@ static DWORD WINAPI PlayProc(LPVOID) {
       }
       if (CheckPanic())
         goto done;
+      if (a.type == A_IMAGE) {
+        due += a.delay;
+        if (!waitDue()) goto done;
+        double started = NowMs();
+        if (!PlayImage(vision,a)) goto done;
+        base += NowMs() - started;
+        continue;
+      }
       if (Engine_WindowRelative() && a.type != A_KD && a.type != A_KU) {
         due += a.delay;
         if (!waitDue() || !CheckInputWindow() || !PlayClientMouse(a))
@@ -1457,7 +1580,7 @@ done:
 static bool StartPlayback(bool headless, DWORD delay, HANDLE activity = nullptr, RecoveryPrompt prompt = nullptr) {
   if (g_state.load() != ST_IDLE)
     return false;
-  if (g_events.empty()) {
+  if (std::none_of(g_events.begin(), g_events.end(), [](const MAc &a){ return !a.disabled; })) {
     StatusShow(L(L_ST_NOTHING), 2500);
     return false;
   }
@@ -1475,6 +1598,7 @@ static bool StartPlayback(bool headless, DWORD delay, HANDLE activity = nullptr,
   std::fill_n(g_playBtnDown, 5, false);
   g_inputFailed = false;
   g_targetFailed = false;
+  g_imageExit = 0;
   g_targetError.clear();
   g_prompt = prompt;
   g_updates.clear();
@@ -1521,7 +1645,32 @@ static bool StartPlayback(bool headless, DWORD delay, HANDLE activity = nullptr,
   return true;
 }
 
+static int ResolveImages(std::vector<MAc> &events) {
+  images::Library library;
+  UINT dpi = 0;
+  std::vector<std::pair<MAc *,std::shared_ptr<images::Step>>> pending;
+  for (auto &event : events) {
+    if (IsWindowAction(event.type)) {
+      dpi = event.clientDpi;
+    } else if (event.image) {
+      auto step = std::make_shared<images::Step>(*event.image);
+      auto result = library.Resolve(*step,dpi);
+      if (result == images::Result::Missing) return 9;
+      if (result == images::Result::Invalid) return 3;
+      if (result != images::Result::Ok) return 10;
+      pending.emplace_back(&event,std::move(step));
+    }
+  }
+  for (auto &[event,step] : pending) event->image = std::move(step);
+  return 0;
+}
+
 bool Engine_Play(RecoveryPrompt prompt) {
+  if (g_state.load() != ST_IDLE) return false;
+  if (g_hasImages && ResolveImages(g_events)) {
+    StatusShow(L(L_IMAGE_RESOURCE),3500);
+    return false;
+  }
   if (!g_cfg.panicPause && !g_cfg.panicScroll && !g_cfg.panicEsc &&
       !g_cfg.panicKeyCount && !g_cfg.panicMouseMove)
     return false;
@@ -1559,7 +1708,7 @@ int Engine_PlayOnce(DWORD delay) {
     result = g_inputFailed.load() ? 6 : g_playStopped.load() ? 7 : 0;
   }
   if (Engine_TargetFailed())
-    result = 5;
+    result = g_imageExit ? g_imageExit : 5;
   UnregisterHotKey(nullptr, hotkey);
   CloseHandle(activity);
   return result;
@@ -1576,6 +1725,7 @@ void Engine_PlayStop() {
 }
 
 static double ActionDurationMs(const MAc &a) {
+  if (a.disabled) return 0;
   if (a.type == A_MOVE) {
     double d = (double)a.delay;
     for (WORD pd : a.pdelays)
@@ -1662,23 +1812,6 @@ static const char *AName(int t) {
   }
 }
 
-static std::string QuoteJson(const std::wstring &text) {
-  std::string quoted = "\"";
-  for (unsigned char c : json::ToUtf8(text)) {
-    if (c == '"' || c == '\\')
-      quoted += '\\';
-    if (c < 0x20) {
-      char escape[7];
-      sprintf_s(escape, "\\u%04x", static_cast<unsigned>(c));
-      quoted += escape;
-    } else {
-      quoted += static_cast<char>(c);
-    }
-  }
-  quoted += '"';
-  return quoted;
-}
-
 static bool ReadTarget(json::Js &j, WindowTarget &target) {
   if (!json::Eat(j, L'{') || json::Eat(j, L'}'))
     return false;
@@ -1727,20 +1860,20 @@ static bool ReadTarget(json::Js &j, WindowTarget &target) {
 
 static std::string TargetJson(const WindowTarget &target) {
   std::string text = std::string("{\"stopOnFocusLoss\":") + (target.stopOnFocusLoss ? "true" : "false");
-  if (!target.id.empty()) text += ",\"id\":" + QuoteJson(target.id);
-  if (!target.recordedTitle.empty()) text += ",\"recordedTitle\":" + QuoteJson(target.recordedTitle);
-  if (!target.process.empty()) text += ",\"process\":" + QuoteJson(target.process);
-  if (!target.path.empty()) text += ",\"path\":" + QuoteJson(target.path);
-  if (!target.windowClass.empty()) text += ",\"class\":" + QuoteJson(target.windowClass);
-  if (!target.title.empty()) text += ",\"title\":" + QuoteJson(target.title);
-  if (!target.titleContains.empty()) text += ",\"titleContains\":" + QuoteJson(target.titleContains);
-  if (!target.workbook.empty()) text += ",\"workbook\":" + QuoteJson(target.workbook);
+  if (!target.id.empty()) text += ",\"id\":" + json::Quote(target.id);
+  if (!target.recordedTitle.empty()) text += ",\"recordedTitle\":" + json::Quote(target.recordedTitle);
+  if (!target.process.empty()) text += ",\"process\":" + json::Quote(target.process);
+  if (!target.path.empty()) text += ",\"path\":" + json::Quote(target.path);
+  if (!target.windowClass.empty()) text += ",\"class\":" + json::Quote(target.windowClass);
+  if (!target.title.empty()) text += ",\"title\":" + json::Quote(target.title);
+  if (!target.titleContains.empty()) text += ",\"titleContains\":" + json::Quote(target.titleContains);
+  if (!target.workbook.empty()) text += ",\"workbook\":" + json::Quote(target.workbook);
   if (target.excelWindow) text += ",\"excelWindow\":" + std::to_string(target.excelWindow);
   return text + "}";
 }
 
-bool Engine_ToJson(std::string &outJson, bool pretty) {
-  if (g_events.empty())
+static bool Encode(const std::vector<MAc> &events, bool hasImages, std::string &outJson, bool pretty) {
+  if (events.size() > MAX_EVENTS)
     return false;
   double spv = 1.0;
   if (g_cfg.speed == -1)
@@ -1769,7 +1902,8 @@ bool Engine_ToJson(std::string &outJson, bool pretty) {
   const char *fieldBreak = pretty ? "\r\n  " : "";
   std::string s = "{";
   s += fieldBreak;
-  s += g_multiWindow ? "\"onty\":4," : g_hasMacroTarget ? "\"onty\":3," : "\"onty\":1,";
+  s += hasImages ? "\"onty\":5," : g_multiWindow ? "\"onty\":4," :
+       g_hasMacroTarget ? "\"onty\":3," : "\"onty\":1,";
   s += fieldBreak;
   s += "\"speed\":";
   if (spv == (double)(int)spv) {
@@ -1793,12 +1927,18 @@ bool Engine_ToJson(std::string &outJson, bool pretty) {
     s += std::string(",") + fieldBreak + "\"clientDpi\":" + std::to_string(g_recordedDpi);
   s += std::string(",") + fieldBreak + (Engine_HasTarget() ? "\"guardedEvents\":[" : "\"events\":[");
   char b[192];
-  for (size_t i = 0; i < g_events.size(); i++) {
-    const MAc &a = g_events[i];
+  for (size_t i = 0; i < events.size(); i++) {
+    const MAc &a = events[i];
+    size_t start = s.size();
     if (pretty)
       s += "\r\n    ";
-    std::string tail = i + 1 < g_events.size() ? "," : "";
+    std::string tail = i + 1 < events.size() ? "," : "";
     switch (a.type) {
+    case A_IMAGE:
+      if (!hasImages || !a.image) return false;
+      s += "{\"t\":" + std::to_string(a.delay) + ",\"e\":\"image\",\"image\":" +
+           images::WriteStep(*a.image) + "}" + tail;
+      break;
     case A_SWITCH_WINDOW:
     case A_WAIT_WINDOW:
     case A_WAIT_ACTIVATE:
@@ -1861,6 +2001,12 @@ bool Engine_ToJson(std::string &outJson, bool pretty) {
       break;
     }
     }
+    // Older readers must reject disabled actions instead of executing them.
+    if (a.disabled) {
+      auto pos = s.find("\"e\":\"", start);
+      if (pos == std::string::npos) return false;
+      s.insert(pos+5, "off_");
+    }
   }
   if (pretty)
     s += "\r\n  ]\r\n}";
@@ -1870,6 +2016,24 @@ bool Engine_ToJson(std::string &outJson, bool pretty) {
   return true;
 }
 
+bool Engine_ToJson(std::string &outJson, bool pretty) {
+  return !g_events.empty() && Encode(g_events, g_hasImages, outJson, pretty);
+}
+
+bool Engine_Snapshot(std::string &out) {
+  return g_state == ST_IDLE && Encode(g_events, g_hasImages, out, false);
+}
+
+bool Engine_EditEvents(const std::vector<MAc> &events, std::string &previous) {
+  std::vector<steps::Row> rows;
+  std::string data;
+  if (!steps::Group(events,rows) || !Engine_Snapshot(previous)) return false;
+  bool images = std::any_of(events.begin(),events.end(),[](const MAc &a){return a.type == A_IMAGE;});
+  if (!Encode(events, images, data, false)) return false;
+  if (data == previous) { previous.clear(); return true; }
+  return Engine_FromJson(data,true);
+}
+
 bool Engine_Save(const wchar_t *path) {
   std::string s;
   if (!Engine_ToJson(s))
@@ -1877,18 +2041,70 @@ bool Engine_Save(const wchar_t *path) {
   return json::WriteTextFile(path, s);
 }
 
+// Apply a closed schema only to v5. Older macros retain their extension fields
+// policy. Check the original keys even when "onty" occurs after guardedEvents.
+static bool ValidV5Shape(json::Js j, const std::vector<MAc> &events) {
+  return json::UniqueObject(j, [&](const std::wstring &key) {
+    if (key != L"guardedEvents")
+      return (key == L"onty" || key == L"speed" || key == L"exactSpeed" || key == L"loops" ||
+              key == L"continuous" || key == L"currentCursor") && json::SkipVal(j);
+    if (!json::Eat(j,L'[')) return false;
+    std::bitset<256> keys;
+    std::bitset<5> buttons;
+    for (size_t i=0; i<events.size(); ++i) {
+      const auto &a = events[i];
+      if (i && !json::Eat(j,L',')) return false;
+      bool dpi = false;
+      if (!json::UniqueObject(j, [&](const std::wstring &k) {
+        if (k == L"e" || k == L"t") return json::SkipVal(j);
+        if (a.window) {
+          if (k == L"target") return json::UniqueObject(j, [&](const std::wstring &name) {
+            return (name == L"id" || name == L"process" || name == L"class" || name == L"path" ||
+                    name == L"title" || name == L"titleContains" || name == L"recordedTitle" ||
+                    name == L"workbook" || name == L"excelWindow" || name == L"stopOnFocusLoss") &&
+                   json::SkipVal(j);
+          });
+          if (k == L"clientDpi") dpi = true;
+          return (k == L"clientDpi" || k == L"timeout") && json::SkipVal(j);
+        }
+        if (a.image) return k == L"image" && json::SkipVal(j);
+        if (a.type == A_KD || a.type == A_KU)
+          return (k == L"vk" || k == L"sc" || k == L"ext") && json::SkipVal(j);
+        if (k == L"x" || k == L"y") return json::SkipVal(j);
+        if (a.type == A_WH) return (k == L"d" || k == L"h") && json::SkipVal(j);
+        return (a.type == A_MD || a.type == A_MU) && k == L"b" && json::SkipVal(j);
+      })) return false;
+      if (a.window && (!dpi || a.window->id.empty() || !a.window->stopOnFocusLoss)) return false;
+      if ((a.image || a.window) && (keys.any() || buttons.any())) return false;
+      if (a.type == A_KD || a.type == A_KU) {
+        if (a.type == A_KU && !keys[a.vk]) return false;
+        keys[a.vk] = a.type == A_KD;
+      }
+      if (a.type == A_MD || a.type == A_MU) {
+        if (buttons[a.btn] == (a.type == A_MD)) return false;
+        buttons[a.btn] = a.type == A_MD;
+      }
+    }
+    return keys.none() && buttons.none() && json::Eat(j,L']');
+  });
+}
+
 bool Engine_FromJson(const std::string &bytes, bool editing) {
+  g_loadError = 3;
   if (g_state.load() != ST_IDLE || bytes.size() > 32u * 1024 * 1024)
     return false;
   std::wstring src = json::ToWide(bytes);
   json::Js j{src.c_str(), src.c_str() + src.size()};
   if (j.p != j.e && *j.p == 0xFEFF) ++j.p;
+  const auto root = j;
   auto syntax = j;
   if (!json::SkipVal(syntax)) return false;
   json::Ws(syntax);
   if (syntax.p != syntax.e || !json::Eat(j, L'{'))
     return false;
   std::vector<MAc> tmp;
+  bool hasImages = false;
+  bool hasDisabled = false;
   bool exactSpeed = false;
   int newSpeed = -10, newLoops = -1, newCont = -1;
   int onty = 0;
@@ -1908,7 +2124,7 @@ bool Engine_FromJson(const std::string &bytes, bool editing) {
       double v;
       if (!json::Num(j, v))
         return false;
-      if (onty || (v != 1 && v != 2 && v != 3 && v != 4)) return false;
+      if (onty || (v != 1 && v != 2 && v != 3 && v != 4 && v != 5)) return false;
       onty = (int)v;
     } else if (key == L"exactSpeed") {
       if (!json::Bool(j, exactSpeed)) return false;
@@ -1976,6 +2192,7 @@ bool Engine_FromJson(const std::string &bytes, bool editing) {
           return false;
         MAc a;
         a.type = -1;
+        json::Js imageData{};
         bool hasX = false, hasY = false, hasWheel = false;
         bool isRel = true, hasP = false, hasButton = false;
         std::vector<std::pair<WORD, WORD>> pts;
@@ -1987,7 +2204,10 @@ bool Engine_FromJson(const std::string &bytes, bool editing) {
           std::wstring ek;
           if (!json::Str(j, ek) || !json::Eat(j, L':'))
             return false;
-          if (ek == L"t") {
+          if (ek == L"image") {
+            imageData = j;
+            if (!json::SkipVal(j)) return false;
+          } else if (ek == L"t") {
             double v;
             if (!json::Num(j, v))
               return false;
@@ -1997,7 +2217,14 @@ bool Engine_FromJson(const std::string &bytes, bool editing) {
             std::wstring v;
             if (!json::Str(j, v))
               return false;
-            if (v == L"kd")
+            if (v.starts_with(L"off_")) {
+              a.disabled = hasDisabled = true;
+              v.erase(0,4);
+            }
+            if (v == L"image") {
+              a.type = A_IMAGE;
+              hasImages = true;
+            } else if (v == L"kd")
               a.type = A_KD;
             else if (v == L"ku")
               a.type = A_KU;
@@ -2172,6 +2399,11 @@ bool Engine_FromJson(const std::string &bytes, bool editing) {
             break;
           }
         }
+        if (a.type == A_IMAGE) {
+          auto step = std::make_shared<images::Step>();
+          if (!imageData.p || !images::ReadStep(imageData,*step)) return false;
+          a.image = std::move(step);
+        }
         if (a.type < 0 || IsWindowAction(a.type) != static_cast<bool>(a.window) ||
             (IsWindowAction(a.type) && (hasX || hasY || a.vk || hasButton || hasWheel)) ||
             (a.type == A_WH && !hasWheel) || hasX != hasY ||
@@ -2227,7 +2459,12 @@ bool Engine_FromJson(const std::string &bytes, bool editing) {
     }
   }
   json::Ws(j);
-  const bool multiWindow = onty == 4;
+  const bool multiWindow = onty == 4 || onty == 5;
+  if (hasImages != (onty == 5)) return false;
+  if (hasDisabled) {
+    std::vector<steps::Row> rows;
+    if (!steps::Group(tmp,rows)) return false;
+  }
   if ((!editing && tmp.empty()) || !onty || !hasEvents || j.p != j.e || (onty == 3) != hasTarget ||
       (onty >= 3) != guardedEvents || (hasTarget && !target.workbook.empty()) ||
       (clientDpi && (!hasTarget || currentCursor)) ||
@@ -2246,7 +2483,7 @@ bool Engine_FromJson(const std::string &bytes, bool editing) {
       }
       continue;
     }
-    if (event.type == A_KD || event.type == A_KU)
+    if (event.type == A_KD || event.type == A_KU || event.type == A_IMAGE)
       continue;
     if (clientDpi || multiWindow) {
       if (!event.hasPosition || event.x < 0 || event.y < 0 || !event.path.empty())
@@ -2254,6 +2491,11 @@ bool Engine_FromJson(const std::string &bytes, bool editing) {
     } else if (event.type == A_MOVE && event.path.empty()) {
       return false;
     }
+  }
+  if (hasImages) {
+    if (!ValidV5Shape(root,tmp)) return false;
+    g_loadError = ResolveImages(tmp);
+    if (g_loadError) return false;
   }
   if (exactSpeed && newSpeed == 100) {
     newSpeed = 999;
@@ -2275,10 +2517,13 @@ bool Engine_FromJson(const std::string &bytes, bool editing) {
   if (!editing)
     g_targetHwnd = nullptr;
   g_events.swap(tmp);
+  g_hasImages = hasImages;
+  g_loadError = 0;
   return true;
 }
 
 bool Engine_Load(const wchar_t *path) {
+  g_loadError = 3;
   std::string bytes;
   if (!json::ReadTextFile(path, bytes))
     return false;

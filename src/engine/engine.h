@@ -7,7 +7,8 @@
 #include <windows.h>
 
 struct WindowTarget;
-enum { A_MD = 0, A_MU, A_KD, A_KU, A_MOVE, A_WH, A_SWITCH_WINDOW, A_WAIT_WINDOW, A_WAIT_ACTIVATE };
+namespace images { struct Step; }
+enum { A_MD = 0, A_MU, A_KD, A_KU, A_MOVE, A_WH, A_SWITCH_WINDOW, A_WAIT_WINDOW, A_WAIT_ACTIVATE, A_IMAGE };
 enum { HK_CTRL = 1, HK_SHIFT = 2, HK_ALT = 4, HK_WIN = 8 };
 enum { ST_IDLE = 0, ST_REC = 1, ST_PLAY = 2 };
 enum class RecordTarget { Desktop, Guarded, WindowRelative, MultiWindow };
@@ -25,10 +26,12 @@ struct MAc {
   bool relative;
   bool hasPosition = false;
   bool horizontal = false;
+  bool disabled = false;
   std::vector<std::pair<WORD, WORD>> path;
   std::vector<WORD> pdelays;
   SHORT wheel;
   std::shared_ptr<WindowTarget> window;
+  std::shared_ptr<const images::Step> image;
   DWORD timeout = 5000;
   UINT clientDpi = 96;
   MAc()
@@ -79,5 +82,9 @@ double Engine_PlayEtaMs();
 void Engine_Shutdown();
 bool Engine_Save(const wchar_t *path);
 bool Engine_Load(const wchar_t *path);
+int Engine_LoadError();
+bool Engine_HasImages();
 bool Engine_ToJson(std::string &outJson, bool pretty = false);
 bool Engine_FromJson(const std::string &jsonStr, bool editing = false);
+bool Engine_EditEvents(const std::vector<MAc> &events, std::string &previous);
+bool Engine_Snapshot(std::string &out);

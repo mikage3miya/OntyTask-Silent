@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OntyTask · 主窗口交互原型</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#e7edf3;color:#22354b;font:14px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}main{max-width:1190px;margin:5vh auto;background:white;border-radius:12px;box-shadow:0 15px 55px #23375018;overflow:hidden}header,footer,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header,footer{padding:14px 21px;background:#142d43;color:white}header strong{font-size:19px;letter-spacing:.6px}small,footer{font-size:12px}footer{background:#edf3f8;color:#506277}i{flex:1}button,input,select{font:inherit;border:1px solid #d4dde6;border-radius:6px;background:white;color:inherit;padding:7px 12px}button{cursor:pointer}button:hover{border-color:#008678;color:#00766a}button:disabled{opacity:.45;cursor:default}header button{background:#243f56;border-color:#476074}header button:hover{color:white}button.primary{background:#00776c;color:white;border-color:#00776c}.red{color:#fa8784}section{display:grid;grid-template-columns:210px 1fr 310px;min-height:510px}aside,article,nav{padding:20px;min-width:0}nav{background:#f5f8fb;border-right:1px solid #dce5ed;padding:20px 12px}aside{border-left:1px solid #dce5ed}h2{font-size:17px;margin:0}h3{font-size:13px;color:#657689;margin:19px 0 9px}nav h3{margin:6px 10px 12px}nav button,.step{width:100%;text-align:left;border-color:transparent;background:transparent;margin-bottom:5px}nav button span{float:right;color:#627388}.step{display:grid;grid-template-columns:35px 1fr auto;align-items:center;padding:15px 10px;border-bottom-color:#e6ebef}.step small,p{color:#617489}.step b{font-weight:500}.active{background:#e1f4ef;color:#00665e;border-color:#91cec3}hr{border:0;border-top:1px solid #dce5ed;margin:20px 0}.preview{padding:28px 0;text-align:center;background:radial-gradient(#c8d6df 1px,transparent 1px) 0 0/10px 10px,#f2f6fa;margin:14px 0}.sample{background:white;color:#22354b;border:1px solid #009483;padding:5px 12px;display:inline-block;font:15px "Yu Gothic UI",sans-serif}.sample em{color:#00776c;margin-right:9px;font-style:normal}select,input{width:100%}label{display:block;margin:14px 0 5px;color:#54687e;font-size:13px}dialog{border:1px solid #ccd7df;border-radius:12px;color:inherit;padding:24px;max-width:450px}dialog::backdrop{background:#152e4380}dialog button{margin:4px}#mini{max-width:520px}#mini header{justify-content:center} [hidden]{display:none!important}@media(max-width:960px){section{grid-template-columns:175px 1fr}aside{grid-column:1/-1;border-top:1px solid #dde5ee}main{margin:0}}@media(max-width:620px){section{display:block}}
+</style>
+<main id="app">
+<header><strong>OntyTask</strong>　<span>订单查询.onty</span><i></i><small>交互原型 · 仅模拟</small><button onclick="compact(true)"><span class="red">●</span>　紧凑录制条</button></header>
+<section>
+<nav><h3>当前宏</h3><button id="stepsBtn" onclick="library=false;render()">☷　操作步骤 <span id="n"></span></button><hr><h3>共享资源</h3><button id="libBtn" onclick="library=true;render()">▧　模板库 <span id="count"></span></button><div id="resources"></div><hr><button onclick="capture()">＋　快速截取</button></nav>
+<article><div class="row"><h2 id="heading"></h2><i></i><button class="primary" id="action"></button></div><p id="hint"></p><div id="list"></div></article>
+<aside id="detail"></aside>
+</section>
+<footer><span id="status" role="status">选中步骤即可修改参数</span><i></i>示例数据仅保留到刷新页面　·　不会操作桌面</footer>
+</main>
+<main id="mini" hidden><header><strong>OntyTask</strong><span class="red">● 模拟录制</span><button onclick="capture()">＋ 截图</button><button onclick="choose()">模板</button><button onclick="compact(false)">返回编辑</button></header></main>
+<dialog id="modal"><h2 id="title"></h2><p id="desc"></p><div id="options"></div><hr><button onclick="$('modal').close()">取消</button></dialog>
+<script>
+const $=id=>document.getElementById(id),names=['注文管理','検索','顧客管理','在庫管理','保存','確認'],icons=['▤','⚲','♙','▦','▣','✓'];
+let assets=[0,1,2],steps=[{type:'激活窗口',name:'业务系统'},{type:'图像点击',id:0},{type:'等待出现',id:1},{type:'键盘输入',name:'订单号  20261215'},{type:'图像点击',id:1}],pos=1,asset=0,library=false;
+function compact(v){$('mini').hidden=!v;$('app').hidden=v}
+function sample(id){return '<span class="sample"><em>'+icons[id]+'</em>'+names[id]+'</span>'}
+function showAsset(id){asset=id;library=true;render()}
+function insert(id){
+ steps.splice(++pos,0,{type:'图像点击',id});asset=id;library=false;compact(false);render('已在第 '+pos+' 步后插入图像点击，引用 '+names[id])
+}
+function picker(newImage){
+ $('title').textContent=newImage?'模拟快速截取':'从模板库插入';
+ $('desc').textContent=newImage?'选择一个示例区域，模拟框选。新模板自动入库，相同示例复用已有模板。':'选择模板，在当前步骤后插入图像点击。';
+ $('options').innerHTML=(newImage?names.map((_,i)=>i):assets).map(i=>'<button onclick="pick('+i+')">'+sample(i)+'<br><small>'+(assets.includes(i)?'复用':'新模板')+'</small></button>').join('');
+ $('modal').showModal()
+}
+function choose(){picker(false)}function capture(){picker(true)}
+function pick(i){$('modal').close();if(!assets.includes(i))assets.push(i);insert(i)}
+function selectRow(i){if(library)asset=i;else pos=i;render()}
+function render(msg){
+ const s=steps[pos],id=library?asset:s.id;
+ $('n').textContent=steps.length;$('count').textContent=assets.length;
+ $('stepsBtn').className=library?'':'active';$('libBtn').className=library?'active':'';
+ $('resources').innerHTML=assets.map(i=>'<button onclick="showAsset('+i+')">　'+icons[i]+'　'+names[i]+'</button>').join('');
+ $('heading').textContent=library?'模板库':'操作步骤';
+ $('hint').textContent=library?'引用次数仅统计当前宏。':'选中插入位置，再从模板库选择或快速截取。';
+ $('action').textContent=library?'＋ 快速截取':'＋ 插入模板';$('action').onclick=library?capture:choose;
+ $('list').innerHTML=(library?assets:steps).map((v,i)=>'<button class="step '+(i===(library?asset:pos)?'active':'')+'" onclick="selectRow('+i+')"><small>'+String(i+1).padStart(2,'0')+'</small><b>'+(library?sample(v):v.name||names[v.id])+'</b><small>'+(library?steps.filter(t=>t.id===v).length+' 次引用':v.type)+'</small></button>').join('');
+ $('status').textContent=msg||(library?'共享模板库':'当前选中第 '+(pos+1)+' 步');
+ let d=$('detail');d.innerHTML='<h2>'+(library?'模板详情':'步骤属性')+'</h2>';
+ if(id===undefined){d.innerHTML+='<h3>'+s.type+'</h3>'+s.name;return}
+ d.innerHTML+='<div class="preview">'+sample(id)+'</div>';
+ if(library){
+ d.innerHTML+='<h3>当前宏中的引用</h3>'+(steps.map((t,i)=>t.id===id?'<button onclick="library=false;selectRow('+i+')">第 '+(i+1)+' 步</button> ':'').join('')||'尚未引用')+'<hr><button class="primary" onclick="insert(asset)">插入到第 '+(pos+1)+' 步后</button>';return}
+ d.innerHTML+='<label>引用模板</label><select onchange="steps[pos].id=+this.value;render()">'+assets.map(i=>'<option value="'+i+'" '+(i===id?'selected':'')+'>'+names[i]+'</option>').join('')+'</select><label>动作</label><select onchange="steps[pos].type=this.value;render()">'+['图像点击','等待出现','等待消失'].map(t=>'<option '+(t===s.type?'selected':'')+'>'+t+'</option>').join('')+'</select><label>匹配阈值</label><input type="number" min="0" max="1" step=".01" value="'+(s.score??0.90)+'" onchange="if(this.checkValidity())steps[pos].score=this.value"><label>超时（毫秒）</label><input type="number" min="0" value="'+(s.timeout??5000)+'" onchange="if(this.checkValidity())steps[pos].timeout=this.value"><p>参数仅影响本步骤。匹配不唯一或超时则停止。</p><button onclick="showAsset(steps[pos].id)">查看共享模板 ↗</button>'
+}
+render()
+</script></html>

@@ -27,6 +27,9 @@
     <IntDir Condition="'$(LocalDistribution)'=='true'">$(ProjectDir)build\$(PlatformShortName)\local\</IntDir>
     <DistributionDefines Condition="'$(LocalDistribution)'=='true'">ONTY_LOCAL_DISTRIBUTION;</DistributionDefines>
     <LinkIncremental>false</LinkIncremental>
+    <VisionRoot Condition="'$(VisionRoot)'==''">$(ProjectDir)build\vision410</VisionRoot>
+    <CvSource>$(VisionRoot)\opencv-4.10.0\modules</CvSource>
+    <CvBuild>$(VisionRoot)\native</CvBuild>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -60,7 +63,7 @@
       <GenerateDebugInformation>false</GenerateDebugInformation>
       <SetChecksum>false</SetChecksum>
       <LargeAddressAware>true</LargeAddressAware>
-      <AdditionalDependencies>gdiplus.lib;comdlg32.lib;comctl32.lib;uxtheme.lib;shell32.lib;user32.lib;gdi32.lib;winmm.lib;oleacc.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>$(CvBuild)\lib\opencv_imgproc4100.lib;$(CvBuild)\lib\opencv_core4100.lib;$(CvBuild)\3rdparty\lib\zlib.lib;gdiplus.lib;comdlg32.lib;comctl32.lib;uxtheme.lib;shell32.lib;user32.lib;gdi32.lib;winmm.lib;oleacc.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <Manifest>
       <AdditionalManifestFiles>$(ProjectDir)src\app.manifest;%(AdditionalManifestFiles)</AdditionalManifestFiles>
@@ -69,6 +72,15 @@
   <ItemGroup>
     <ClCompile Include="src\main.cpp" />
     <ClCompile Include="src\engine\engine.cpp" />
+    <ClCompile Include="src\engine\steps.cpp" />
+    <ClCompile Include="src\ui\workspace.cpp" />
+    <ClCompile Include="src\engine\image_steps.cpp" />
+    <ClCompile Include="src\engine\image_playback.cpp">
+      <AdditionalIncludeDirectories>$(CvBuild);$(CvSource)\core\include;$(CvSource)\imgproc\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <RuntimeTypeInfo>true</RuntimeTypeInfo>
+      <Optimization>MaxSpeed</Optimization>
+      <InlineFunctionExpansion>AnySuitable</InlineFunctionExpansion>
+    </ClCompile>
     <ClCompile Include="src\engine\window_target.cpp" />
     <ClCompile Include="src\engine\clicker.cpp" />
     <ClCompile Include="src\ui\gfx.cpp" />
@@ -85,6 +97,10 @@
     <ClInclude Include="src\core\json.h" />
     <ClInclude Include="src\core\version.h" />
     <ClInclude Include="src\engine\engine.h" />
+    <ClInclude Include="src\engine\steps.h" />
+    <ClInclude Include="src\ui\workspace.h" />
+    <ClInclude Include="src\engine\image_steps.h" />
+    <ClInclude Include="src\engine\image_playback.h" />
     <ClInclude Include="src\engine\window_target.h" />
     <ClInclude Include="src\engine\clicker.h" />
     <ClInclude Include="src\ui\gfx.h" />
@@ -129,6 +145,7 @@
     </Task>
   </UsingTask>
   <Target Name="CheckSourceEncoding" BeforeTargets="ClCompile">
+    <Error Condition="!Exists('$(CvBuild)\lib\opencv_imgproc4100.lib') Or !Exists('$(CvBuild)\lib\opencv_core4100.lib') Or !Exists('$(CvBuild)\3rdparty\lib\zlib.lib')" Text="Build OpenCV with tests\opencv.ps1 first or set VisionRoot. See docs\M3_PLAYBACK.md." />
     <ItemGroup>
       <SourceFilesForEncodingCheck Include="@(ClCompile);@(ClInclude);@(ResourceCompile)" />
     </ItemGroup>

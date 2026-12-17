@@ -1,5 +1,7 @@
 ﻿#include "core/config.h"
 #include "core/json.h"
+#include "ui/workspace.h"
+#include <algorithm>
 #include "core/version.h"
 #include "engine/clicker.h"
 #include "engine/engine.h"
@@ -160,6 +162,7 @@ enum {
   IDM_PANIC_CHANGE_0 = 231,
   IDM_PANIC_REMOVE_0 = 231 + MAX_PANIC_KEYS,
   IDM_RECENT_0 = 1700,
+  IDM_WORKSPACE = 400,
   IDM_RECENT_CLEAR = 1708
 };
 
@@ -258,6 +261,9 @@ static RECT ReSaveBtnRect() {
 }
 static std::wstring g_lastFile;
 static bool g_dirty = false;
+static HWND g_workspace;
+static bool g_expanded, g_returnToEditor, g_closeAfterPlay;
+static RECT g_workspaceRect, g_compactRect;
 
 static COLORREF RecRed() { return ThRecord(); }
 static COLORREF PlayBlue() { return ThPlay(); }
@@ -1577,6 +1583,7 @@ static void BuildMenu(HMENU root) {
     BuildClickerMenu(root);
     return;
   }
+  AddMI(root,IDM_WORKSPACE,L(g_expanded?L_COMPACT:L_WORKSPACE),0xE8A5);
   int st = g_state.load();
 
   std::wstring recHk = FmtHk(g_cfg.recordMods, g_cfg.recordVk);
@@ -1762,6 +1769,7 @@ static void TrackMenu() {
 }
 
 static void SetWindowHeight(int h) {
+  if (g_expanded) return;
   int ph = UiPx(h);
   if (ClientH() == ph)
     return;
@@ -2289,7 +2297,104 @@ static void HotkeyRegisterAll(HWND hwnd) {
   }
 }
 
+static void SetWorkspace(bool expand) {
+  if (!g_workspace || expand==g_expanded || (expand && ClickerMode())) return;
+  if (IsZoomed(g_hwnd) || IsIconic(g_hwnd)) ShowWindow(g_hwnd,SW_SHOWNOACTIVATE);
+  GetWindowRect(g_hwnd,expand?&g_compactRect:&g_workspaceRect);
+  if (!g_workspaceRect.right && !g_workspaceRect.left) {
+    MONITORINFO mi{sizeof(mi)};
+    GetMonitorInfoW(MonitorFromWindow(g_hwnd,MONITOR_DEFAULTTONEAREST),&mi);
+    RECT a=mi.rcWork;
+    int w=(std::min)(1180L,a.right-a.left), h=(std::min)(760L,a.bottom-a.top);
+    int x=(a.left+a.right-w)/2,y=(a.top+a.bottom-h)/2;
+    g_workspaceRect={x,y,x+w,y+h};
+  }
+  TipHideNow();
+  g_tipId=0;
+  g_expanded=expand;
+  if (!expand) ShowWindow(g_workspace,SW_HIDE);
+  LONG_PTR style=GetWindowLongPtrW(g_hwnd,GWL_STYLE);
+  style &= ~(WS_POPUP|WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN);
+  style |= expand ? WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN : WS_POPUP|WS_SYSMENU|WS_MINIMIZEBOX;
+  SetWindowLongPtrW(g_hwnd,GWL_STYLE,style);
+  RECT r=expand?g_workspaceRect:g_compactRect;
+  SetWindowPos(g_hwnd,nullptr,r.left,r.top,r.right-r.left,r.bottom-r.top,
+               SWP_FRAMECHANGED|SWP_NOACTIVATE|SWP_NOZORDER);
+  if (expand) {
+    workspace::Refresh(false);
+    ShowWindow(g_workspace,SW_SHOWNA);
+  } else SnapUi();
+  InvalidateRect(g_hwnd,nullptr,TRUE);
+}
+
+static void SyncWorkspace() {
+  if (!g_workspace) return;
+  bool recording=g_state==ST_REC || g_recCountdown;
+  bool playing=g_state==ST_PLAY || g_playCountdown;
+  if (g_returnToEditor && !recording && !playing) {
+    g_returnToEditor=false;
+    SetWorkspace(true);
+    if (g_cfg.autoMinimize && !IsWindowVisible(g_hwnd))
+      ShowWindow(g_hwnd,SW_SHOWNOACTIVATE);
+  }
+  if (!g_expanded) return;
+  std::wstring caption=L"OntyTask     /     ";
+  caption+=g_lastFile.empty()?L(L_NEWMACRO):FileNameOnly(g_lastFile);
+  if (g_dirty || workspace::Pending()) caption+=L"  *";
+  if (playing) caption+=L"      ·      "+EngineStatusText();
+  workspace::Status(recording,playing,caption);
+}
+
+static void RunCmd(int id);
+static bool ConfirmReplace() {
+  if (!workspace::Commit()) return false;
+  if (!g_dirty) return true;
+  int answer=MessageBoxW(g_hwnd,L(L_WS_SAVE),L(L_APPNAME),MB_YESNOCANCEL|MB_ICONQUESTION);
+  if (answer==IDYES) {
+    RunCmd(IDM_SAVE_CURRENT);
+    return !g_dirty;
+  }
+  return answer==IDNO;
+}
+
 static void DoCmd(int id) {
+  if ((g_recCountdown || g_playCountdown) && id!=IDM_REC && id!=IDM_PLAY && id!=IDM_EXIT)
+    return;
+  bool idle=g_state==ST_IDLE && !g_recCountdown && !g_playCountdown;
+  // Select the next recording mode only. Engine_Record checks focus at start.
+  if (id==IDM_RECORD_WINDOW_RELATIVE) {
+    if (idle) g_recordTarget=RecordTarget::WindowRelative;
+    return;
+  }
+  bool replace=id==IDM_OPEN || id==IDM_PASTE_CLIPBOARD || id==IDM_REC ||
+               (id>=IDM_RECENT_0 && id<IDM_RECENT_CLEAR);
+  if (idle && !(replace?ConfirmReplace():workspace::Commit())) return;
+  if (id==IDM_WORKSPACE) {
+    if (idle) SetWorkspace(!g_expanded);
+    return;
+  }
+  if (idle && id==IDM_REC && g_expanded) {
+    g_returnToEditor=true;
+    SetWorkspace(false);
+  }
+  bool wasRecording=g_state==ST_REC;
+  RunCmd(id);
+  if (ClickerMode() && g_expanded) SetWorkspace(false);
+  bool reset=wasRecording || replace || id==IDM_WINDOW_TARGETS || id==IDM_MACRO_EDITOR ||
+             id==IDM_CURRENT_CURSOR || id==IDM_STOP_ON_FOCUS_LOSS;
+  if (reset || (id>=IDM_LENG && id<=IDM_LENIMP)) workspace::Refresh(reset);
+  SyncWorkspace();
+}
+
+static void WorkspaceCommand(workspace::Action action) {
+  if (action==workspace::Changed) { g_dirty=true; SyncWorkspace(); return; }
+  if (action==workspace::Settings) { TrackMenu(); return; }
+  constexpr int ids[]={IDM_OPEN,IDM_SAVE_CURRENT,IDM_REC,IDM_PLAY,IDM_WORKSPACE,0,
+                       IDM_WINDOW_TARGETS,IDM_MACRO_EDITOR,IDM_CREATE_SHORTCUT};
+  DoCmd(ids[action]);
+}
+
+static void RunCmd(int id) {
   if (id >= IDM_THEME_0 && id < IDM_THEME_0 + 32) {
     int i = id - IDM_THEME_0;
     if (i < GfxCustomThemeCount()) {
@@ -2638,13 +2743,17 @@ static void DoCmd(int id) {
       InvalidateRect(g_hwnd, nullptr, FALSE);
     }
     break;
-  case IDM_MACRO_EDITOR:
+  case IDM_MACRO_EDITOR: {
+    const bool hadImages = Engine_HasImages();
     if (g_state.load() == ST_IDLE && !Clicker_IsRunning() && !g_recCountdown &&
         !g_playCountdown && EditMacroEvents(g_hwnd, g_hInst)) {
+      // First upgrade must go through Save As, never overwrite an old file on Ctrl+S.
+      if (!hadImages && Engine_HasImages()) g_lastFile.clear();
       g_dirty = true;
       InvalidateRect(g_hwnd, nullptr, FALSE);
     }
     break;
+  }
   case IDM_CURRENT_CURSOR:
     if (g_state.load() == ST_IDLE && !Clicker_IsRunning() && !g_recCountdown &&
         !g_playCountdown && !g_events.empty() && !Engine_WindowRelative()) {
@@ -2655,12 +2764,10 @@ static void DoCmd(int id) {
     break;
   case IDM_RECORD_DESKTOP:
   case IDM_RECORD_GUARDED:
-  case IDM_RECORD_WINDOW_RELATIVE:
   case IDM_RECORD_MULTI_WINDOW:
     if (g_state.load() == ST_IDLE && !g_recCountdown && !g_playCountdown) {
       g_recordTarget = id == IDM_RECORD_DESKTOP ? RecordTarget::Desktop :
                        id == IDM_RECORD_GUARDED ? RecordTarget::Guarded :
-                       id == IDM_RECORD_WINDOW_RELATIVE ? RecordTarget::WindowRelative :
                        RecordTarget::MultiWindow;
       if (g_recordTarget != RecordTarget::Desktop)
         StatusShow(L(L_FOCUS_RECORD), 3500);
@@ -3150,6 +3257,25 @@ static void DoCmd(int id) {
 }
 
 static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+  if (g_expanded) {
+    switch (msg) {
+    case WM_GETMINMAXINFO:
+      reinterpret_cast<MINMAXINFO*>(l)->ptMinTrackSize={860,630};
+      return 0;
+    case WM_SIZE:
+      if (w!=SIZE_MINIMIZED) MoveWindow(g_workspace,0,0,LOWORD(l),HIWORD(l),TRUE);
+      return 0;
+    case WM_PAINT: {
+      PAINTSTRUCT ps;
+      BeginPaint(hwnd,&ps);
+      EndPaint(hwnd,&ps);
+      return 0;
+    }
+    case WM_NCHITTEST: case WM_MOUSEMOVE: case WM_LBUTTONDOWN:
+    case WM_LBUTTONUP: case WM_RBUTTONUP:
+      return DefWindowProcW(hwnd,msg,w,l);
+    }
+  }
   switch (msg) {
   case WM_CREATE:
     DragAcceptFiles(hwnd, TRUE);
@@ -3351,7 +3477,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     return 0;
   case WM_TIMER:
     if (w == 1)
-      StatusTick();
+      { StatusTick(); SyncWorkspace(); }
     else if (w == 3)
       TipPoll();
     else if (w == 14)
@@ -3408,8 +3534,15 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     if (g_state.load() != ST_IDLE)
       return 0;
     Engine_Shutdown();
-    if (Engine_ApplyTargetUpdates())
+    if (Engine_ApplyTargetUpdates()) {
       g_dirty = true;
+      workspace::Refresh(true);
+    }
+    SyncWorkspace();
+    if (g_closeAfterPlay) {
+      g_closeAfterPlay=false;
+      PostMessageW(hwnd,WM_CLOSE,0,0);
+    }
     TraySync();
     StatusHide();
     CursorTipHide();
@@ -3427,7 +3560,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     InvalidateRect(hwnd, nullptr, FALSE);
     return 0;
   case WM_APP_QUIT:
-    DestroyWindow(hwnd);
+    SendMessageW(hwnd,WM_CLOSE,0,0);
     return 0;
   case WM_APP + 5:
     if (g_state.load() == ST_PLAY) {
@@ -3451,7 +3584,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
   case WM_COPYDATA: {
     auto *request = reinterpret_cast<const COPYDATASTRUCT *>(l);
     if (!request || !IsWindowEnabled(hwnd) || g_state.load() != ST_IDLE || Clicker_IsRunning() ||
-        g_dirty || g_recCountdown || g_playCountdown)
+        workspace::Pending() || g_dirty || g_recCountdown || g_playCountdown)
       return FALSE;
     if (request->dwData == 2 && request->cbData == 0 && !ClickerMode()) {
       DoCmd(IDM_REC);
@@ -3468,6 +3601,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
       return FALSE;
     g_lastFile = path;
     g_dirty = false;
+    workspace::Refresh(true);
     RecentAdd(path);
     StatusShow(L(L_ST_LOADED), 2500);
     InvalidateRect(hwnd, nullptr, FALSE);
@@ -3477,11 +3611,12 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     HDROP hDrop = (HDROP)w;
     wchar_t path[MAX_PATH];
     if (IsWindowEnabled(hwnd) && g_state.load() == ST_IDLE && !Clicker_IsRunning() && !g_dirty &&
-        !g_recCountdown && !g_playCountdown && DragQueryFileW(hDrop, 0, path, MAX_PATH)) {
+        !workspace::Pending() && !g_recCountdown && !g_playCountdown && DragQueryFileW(hDrop, 0, path, MAX_PATH)) {
       std::wstring p = CleanPath(path);
       if (Engine_Load(p.c_str())) {
         g_lastFile = p;
         g_dirty = false;
+        workspace::Refresh(true);
         RecentAdd(p);
         ConfigSave();
         StatusShow(L(L_ST_LOADED), 2500);
@@ -3495,6 +3630,15 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     return 0;
   }
   case WM_CLOSE:
+    CancelRecordCountdown();
+    CancelPlayCountdown();
+    if (g_state==ST_PLAY) {
+      g_closeAfterPlay=true;
+      Engine_PlayStop();
+      return 0;
+    }
+    if (g_state==ST_REC) DoCmd(IDM_REC);
+    if (!ConfirmReplace()) return 0;
     DestroyWindow(hwnd);
     return 0;
   case WM_QUERYENDSESSION:
@@ -3519,7 +3663,8 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     Engine_Shutdown();
     if (!IsIconic(hwnd)) {
       RECT r;
-      GetWindowRect(hwnd, &r);
+      if (g_expanded) r=g_compactRect;
+      else GetWindowRect(hwnd,&r);
       g_cfg.x = r.left;
       g_cfg.y = r.top;
     }
@@ -4206,8 +4351,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     DWORD attributes = GetFileAttributesW(file.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY))
       return 2;
-    if (!Engine_Load(file.c_str()) || g_events.empty())
-      return 3;
+    if (!Engine_Load(file.c_str()))
+      return Engine_LoadError();
     if (validate)
       return 0;
     if (repeat > 0)
@@ -4287,6 +4432,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     }
   }
 
+  g_workspace=workspace::Create(g_hwnd,WorkspaceCommand);
+  if (!record && !ClickerMode()) SetWorkspace(true);
+  SyncWorkspace();
   if (!minimize)
     ShowWindow(g_hwnd, SW_SHOW);
   else
@@ -4299,6 +4447,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 
   MSG m;
   while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+    if (g_expanded && workspace::Key(m)) continue;
     TranslateMessage(&m);
     DispatchMessageW(&m);
   }

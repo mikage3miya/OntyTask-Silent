@@ -1,9 +1,11 @@
 ﻿#pragma once
 #include <cstdlib>
+#include <cstdio>
 #include <cmath>
 #include <objbase.h>
 #include <cwchar>
 #include <string>
+#include <set>
 #include <windows.h>
 
 namespace json {
@@ -182,6 +184,18 @@ inline bool SkipVal(Js &j, unsigned depth = 0) {
   return Bool(j, flag) || Num(j, number);
 }
 
+template<class Field>
+inline bool UniqueObject(Js &j, Field field) {
+  if (!json::Eat(j, L'{')) return false;
+  std::set<std::wstring> seen;
+  do {
+    std::wstring k;
+    if (!json::Str(j,k) || !seen.insert(k).second || !json::Eat(j,L':') || !field(k))
+      return false;
+  } while (json::Eat(j,L','));
+  return json::Eat(j,L'}');
+}
+
 inline std::string ToUtf8(const std::wstring &w) {
   if (w.empty())
     return std::string();
@@ -191,6 +205,23 @@ inline std::string ToUtf8(const std::wstring &w) {
   WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &s[0], n, nullptr,
                       nullptr);
   return s;
+}
+
+inline std::string Quote(const std::wstring &text) {
+  std::string quoted = "\"";
+  for (unsigned char c : json::ToUtf8(text)) {
+    if (c == '"' || c == '\\')
+      quoted += '\\';
+    if (c < 0x20) {
+      char escape[7];
+      sprintf_s(escape, "\\u%04x", static_cast<unsigned>(c));
+      quoted += escape;
+    } else {
+      quoted += static_cast<char>(c);
+    }
+  }
+  quoted += '"';
+  return quoted;
 }
 
 inline std::wstring ToWide(const std::string &u) {

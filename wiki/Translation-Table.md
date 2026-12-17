@@ -250,6 +250,35 @@ If you're creating a translation for another language, this table shows you wher
 | `shortcut_filter` | Windows Shortcut | Ярлык Windows | Macro recorder | |
 | `theme_filter` | Theme JSON | Тема JSON | Macro recorder | |
 | `input_failed` | Input failed. Check held keys and buttons. | Ошибка ввода. Проверьте нажатые клавиши и кнопки. | Macro recorder | |
+| `image_timeout` | Image step timed out. | Истекло время ожидания изображения. | Macro recorder | |
+| `image_ambiguous` | More than one possible image match. | Найдено несколько возможных совпадений. | Macro recorder | |
+| `image_invalid` | Image capture or analysis failed. | Ошибка захвата или анализа изображения. | Macro recorder | |
+| `image_changed` | Image colors or state changed. | Цвета или состояние изображения изменились. | Macro recorder | |
+| `image_resource` | Template unavailable or invalid. | Шаблон недоступен или повреждён. | Macro recorder | |
+| `workspace` | Workspace | Редактор | Macro recorder | |
+| `compact` | Compact | Свернуть панель | Macro recorder | |
+| `ws_steps` | Steps | Шаги | Macro recorder | |
+| `ws_props` | Properties | Свойства | Macro recorder | |
+| `ws_refs` | Targets & templates | Цели и шаблоны | Macro recorder | |
+| `ws_link` | Shortcut | Ярлык | Macro recorder | |
+| `ws_insert` | Insert | Вставить | Macro recorder | |
+| `ws_delete` | Delete | Удалить | Macro recorder | |
+| `ws_copy` | Duplicate | Копия | Macro recorder | |
+| `ws_toggle` | On / Off | Вкл/выкл | Macro recorder | |
+| `ws_undo` | Undo | Отмена | Macro recorder | |
+| `ws_redo` | Redo | Повтор | Macro recorder | |
+| `ws_move` | Move | Движение | Macro recorder | |
+| `ws_drag` | Drag | Перетаскивание | Macro recorder | |
+| `ws_wheel` | Wheel | Колесо | Macro recorder | |
+| `ws_click` | Click | Щелчок | Macro recorder | |
+| `ws_appear` | Wait for image | Ждать появления | Macro recorder | |
+| `ws_gone` | Wait for absence | Ждать исчезновения | Macro recorder | |
+| `ws_score` | Threshold ‰ (0 = default) | Порог ‰ (0 = авто) | Macro recorder | |
+| `ws_invalid` | Check values and step boundaries. | Проверьте значения и границы шага. | Macro recorder | |
+| `ws_save` | Save changes before continuing? | Сохранить изменения? | Macro recorder | |
+| `ws_delay` | Delay (ms) | Пауза (мс) | Macro recorder | |
+| `ws_readonly` | Unpaired input. Edit in JSON. | Непарный ввод. Измените JSON. | Macro recorder | |
+| `ws_point` | Click X Y (blank = default) | Точка X Y (пусто = авто) | Macro recorder | |
 
 ---
 

@@ -1,5 +1,7 @@
 # Phase 0 开发记录
 
+后续工作见[下一轮开发计划](docs/DEVELOPMENT_ROADMAP.md)，涵盖可视化编辑、快速截取、共享模板库、图像播放和离线发布。以下保留早期审查记录。
+
 2026-12-09 在本地 fork 的 `main` 审查 v0.2.0，基准为 `30c2c06633bbad1f6fc54969e622dfb32c6673cd`。开始时工作区干净，HEAD 与本地 origin/main 一致，仅配置 `origin = https://github.com/mikage3miya/OntyTask-Silent.git`。本次用完整提交号标识基准。审查文档是本阶段的变更。
 
 ## 实际构建与运行
